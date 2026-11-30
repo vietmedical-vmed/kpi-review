@@ -139,8 +139,9 @@ export default function ImportKpi() {
       for (const f of files) {
         const fileKey = `f${++seq}`
         filesRef.current.set(fileKey, f)
-        const { entries, skippedHidden } = await parseWorkbookFile(f)
-        if (skippedHidden.length) nn.push(`${f.name}: bỏ qua ${skippedHidden.length} sheet ẩn — ${skippedHidden.join(', ')}`)
+        const { entries, skipped } = await parseWorkbookFile(f)
+        if (skipped.length)
+          nn.push(`${f.name}: bỏ qua ${skipped.length} sheet không có bảng mục tiêu — ${skipped.join(', ')}`)
         for (const parsed of entries) {
           const who = nameFromFile(parsed)
           added.push({
@@ -456,8 +457,8 @@ export default function ImportKpi() {
           </span>
           <span className="mt-1 text-xs text-slate-500">
             <b>File 1 người:</b> mẫu chuẩn "Đăng kí & đánh giá KPI tháng" (2 sheet Đăng ký / Đánh giá).{' '}
-            <b>File cả đội:</b> mỗi sheet là 1 nhân viên, tên sheet là họ tên (vd "KPI 11 - Nguyễn Văn A"); không được có
-            sheet phụ lục, tổng hợp hay sheet ẩn — có thì cả file bị chặn.
+            <b>File cả đội:</b> mỗi sheet là 1 nhân viên, tên sheet là họ tên (vd "KPI 11 - Nguyễn Văn A"). Tên sai chính
+            tả thì sửa ở bảng xem trước trước khi xác nhận nhập.
           </span>
           <input
             ref={fileRef}

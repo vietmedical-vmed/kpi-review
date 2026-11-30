@@ -11,7 +11,7 @@
 // Khi đọc, ô trong file được ưu tiên hơn tên file (leader upload hộ cả đội,
 // tên file có thể tuỳ ý).
 // Ngoài mẫu chuẩn, parser còn đọc "file cả đội": mỗi sheet là phiếu 1 người, tên sheet
-// là họ tên (vd "KPI 11 - <Họ tên>"); không được có sheet phụ lục / tổng hợp / ẩn.
+// là họ tên (vd "KPI 11 - <Họ tên>"); sai chính tả thì sửa trên bảng xem trước.
 //
 // Parser đọc theo TIÊU ĐỀ CỘT (không phụ thuộc vị trí cố định), nhận số dạng
 // tỷ lệ (0.9 / ô định dạng %) lẫn dạng số (90) và quy về thang 0–100.
@@ -270,10 +270,10 @@ const READ_FAIL = 'Không đọc được file. Hãy lưu lại dưới dạng .
  * Đọc 1 file upload. Không kiểm tra quyền/trạng thái (trang gọi lo). Hỗ trợ 2 dạng:
  *  1. Mẫu chuẩn: sheet "Đăng ký đầu tháng" + "Đánh giá cuối tháng", 1 file = 1 người.
  *  2. File cả đội: MỖI SHEET LÀ 1 NGƯỜI, tên sheet là họ tên (có thể kèm tiền tố
- *     "KPI 11 -"), cột giống sheet Đánh giá. File có sheet phụ lục / tổng hợp / sheet
- *     ẩn / sheet không có bảng mục tiêu bị CHẶN CẢ FILE (1 entry fatal).
+ *     "KPI 11 -"), cột giống sheet Đánh giá. Sheet không có bảng mục tiêu bị bỏ qua
+ *     và trả về trong skipped.
  *
- * Trả { entries, skippedHidden } (skippedHidden luôn rỗng, giữ cho tương thích). Mỗi entry là { fileName, fatal } nếu không đọc được,
+ * Trả { entries, skipped }. Mỗi entry là { fileName, fatal } nếu không đọc được,
  * hoặc { fileName, sheetName, personName, identity, period, source, objectives,
  *   registrationComment, managerComment, hasSelfResults, hasManagerResults,
  *   errors, warnings, totals }.
@@ -284,7 +284,7 @@ export async function parseWorkbookFile(file) {
   try {
     await wb.xlsx.load(await file.arrayBuffer())
   } catch {
-    return { entries: [{ fileName: file.name, fatal: READ_FAIL }], skippedHidden: [] }
+    return { entries: [{ fileName: file.name, fatal: READ_FAIL }], skipped: [] }
   }
 
   const { personName, period: fnPeriod } = parseFileName(file.name)
@@ -294,60 +294,46 @@ export async function parseWorkbookFile(file) {
   const regWs = findSheet(wb, SHEET_REG)
   const evWs = findSheet(wb, SHEET_EVAL)
   if (regWs || evWs) {
-    return { entries: [parseStandardSheets(file.name, personName, filePeriod, regWs, evWs)], skippedHidden: [] }
+    return { entries: [parseStandardSheets(file.name, personName, filePeriod, regWs, evWs)], skipped: [] }
   }
 
-  // 2. File cả đội — QUY ĐỊNH: mỗi sheet là 1 nhân viên, tên sheet là họ tên, KHÔNG có
-  //    sheet phụ lục / tổng hợp / sheet ẩn. Vi phạm -> chặn cả file (không nhập ai).
+  // 2. File cả đội: MỖI SHEET LÀ 1 NHÂN VIÊN, tên sheet là họ tên (bỏ tiền tố "KPI 11 -").
+  //    Không chặn file: tên sai chính tả thì người nhập sửa trên bảng xem trước.
+  //    Sheet không có bảng mục tiêu (không nhập được) -> bỏ qua, báo trong skipped.
   const entries = []
-  const bad = []
+  const skipped = []
   for (const ws of wb.worksheets) {
     const sheetName = ws.name.trim()
-    if (ws.state && ws.state !== 'visible') {
-      bad.push(`"${sheetName}" (sheet ẩn)`)
-      continue
-    }
-    const person = personFromSheetName(ws.name)
-    if (!looksLikePersonName(person)) {
-      bad.push(`"${sheetName}" (tên sheet không phải họ tên)`)
-      continue
-    }
     const sh = readSheet(ws)
     if (!sh.headerFound) {
-      bad.push(`"${sheetName}" (không có bảng STT / TÊN MỤC TIÊU)`)
+      skipped.push(sheetName)
       continue
     }
     const identity = readIdentity(ws)
-    entries.push(
-      buildParsed({
-        fileName: file.name,
-        sheetName,
-        personName: person,
-        identity,
-        period: identity.period || filePeriod,
-        reg: null,
-        ev: sh,
-        team: true,
-      })
-    )
+    const parsed = buildParsed({
+      fileName: file.name,
+      sheetName,
+      personName: personFromSheetName(ws.name) || sheetName,
+      identity,
+      period: identity.period || filePeriod,
+      reg: null,
+      ev: sh,
+      team: true,
+    })
+    if (ws.state && ws.state !== 'visible') parsed.warnings.unshift('Sheet đang bị ẩn trong file.')
+    entries.push(parsed)
   }
-  if (bad.length || !entries.length) {
-    const fatal = bad.length
-      ? `File cả đội chỉ được gồm các sheet nhân viên (mỗi sheet 1 người, tên sheet là họ tên), không có phụ lục. ` +
-        `Xoá các sheet sau khỏi file rồi upload lại: ${bad.join(', ')}.`
-      : `Không thấy sheet "${SHEET_REG}" / "${SHEET_EVAL}" theo mẫu chuẩn, cũng không thấy sheet nhân viên nào.`
-    return { entries: [{ fileName: file.name, personName: '', period: filePeriod, fatal }], skippedHidden: [] }
+  if (!entries.length) {
+    entries.push({
+      fileName: file.name,
+      personName: '',
+      period: filePeriod,
+      fatal:
+        `Không thấy sheet "${SHEET_REG}" / "${SHEET_EVAL}" theo mẫu chuẩn, cũng không thấy sheet nào có ` +
+        `bảng mục tiêu (dòng tiêu đề STT / TÊN MỤC TIÊU).`,
+    })
   }
-  return { entries, skippedHidden: [] }
-}
-
-// Tên sheet (đã bỏ tiền tố "KPI 11 -") có phải họ tên người không:
-// có chữ, không có số, không phải tên sheet phụ lục quen thuộc.
-const NOT_PERSON = /^(sheet|tong hop|phu luc|muc tieu|ke hoach|bao cao|danh sach|huong dan|du lieu|summary|template)\b/
-export function looksLikePersonName(name) {
-  const n = normalizeName(name)
-  if (!n || /\d/.test(n) || NOT_PERSON.test(n)) return false
-  return /[a-z]/.test(n)
+  return { entries, skipped }
 }
 
 function parseStandardSheets(fileName, personName, filePeriod, regWs, evWs) {
