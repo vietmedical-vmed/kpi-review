@@ -8,6 +8,8 @@ import { editDistance, loadPeople, userLabel } from '../lib/people'
 import {
   buildDirectoryTemplate,
   loadDirectory,
+  approverMismatches,
+  syncApprovers,
   parseDirectoryFile,
   resolveApprover,
   STATUS_ACTIVE,
@@ -25,6 +27,7 @@ export default function EmployeeDirectory() {
   const [dir, setDir] = useState(new Map())
   const [people, setPeople] = useState(null)
   const [evNames, setEvNames] = useState(new Map()) // employee_key -> tên trên phiếu (mới nhất)
+  const [evRows, setEvRows] = useState([]) // phiếu (để so người duyệt với danh mục)
   const [items, setItems] = useState([])
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
@@ -38,7 +41,10 @@ export default function EmployeeDirectory() {
     const [d, pp, { data: evs }] = await Promise.all([
       loadDirectory(),
       loadPeople(),
-      supabase.from('evaluations').select('employee_key, employee_name, period').order('period', { ascending: false }),
+      supabase
+        .from('evaluations')
+        .select('id, employee_key, employee_name, period, manager_username, status, username')
+        .order('period', { ascending: false }),
     ])
     const m = new Map()
     for (const e of evs || []) {
@@ -48,6 +54,7 @@ export default function EmployeeDirectory() {
     setDir(d)
     setPeople(pp)
     setEvNames(m)
+    setEvRows(evs || [])
     setLoading(false)
   }
 
@@ -56,6 +63,16 @@ export default function EmployeeDirectory() {
   }, [])
 
   const missing = useMemo(() => [...evNames.entries()].filter(([k]) => !dir.has(k)), [evNames, dir])
+  const mismatched = useMemo(() => approverMismatches(dir, evRows), [dir, evRows])
+
+  // Đổi người duyệt của các phiếu Chờ duyệt theo danh mục (phiếu đã duyệt giữ nguyên)
+  async function handleSync(keys = null, d = dir) {
+    setBusy('sync')
+    const res = await syncApprovers(d, keys)
+    setBusy('')
+    if (res.failed.length) setError('Không đồng bộ được: ' + res.failed.join('; '))
+    return res.updated
+  }
 
   async function downloadTemplate() {
     setBusy('download')
@@ -146,7 +163,13 @@ export default function EmployeeDirectory() {
     const { error: err } = await supabase.from('kpi_employees').upsert(payload, { onConflict: 'employee_key' })
     setBusy('')
     if (err) return setError('Không lưu được: ' + err.message)
-    setMessage(`Đã cập nhật ${payload.length} nhân viên.`)
+    // Áp người duyệt mới cho phiếu Chờ duyệt của những người vừa cập nhật
+    const fresh = await loadDirectory()
+    const n = await handleSync(
+      payload.filter((x) => x.manager_username).map((x) => x.employee_key),
+      fresh
+    )
+    setMessage(`Đã cập nhật ${payload.length} nhân viên${n ? `, đổi người duyệt cho ${n} phiếu Chờ duyệt` : ''}.`)
     setItems([])
     load()
   }
@@ -181,6 +204,25 @@ export default function EmployeeDirectory() {
 
       <Alert>{error}</Alert>
       <Alert kind="success">{message}</Alert>
+      {mismatched.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-3 rounded-md bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          <span>
+            <b>{mismatched.length} phiếu Chờ duyệt</b> đang có người duyệt khác với danh mục.
+          </span>
+          <button
+            onClick={async () => {
+              const n = await handleSync()
+              setMessage(`Đã đổi người duyệt cho ${n} phiếu Chờ duyệt theo danh mục.`)
+              load()
+            }}
+            disabled={!!busy}
+            className="rounded-md bg-amber-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-60"
+          >
+            {busy === 'sync' ? 'Đang đồng bộ...' : 'Đồng bộ người duyệt theo danh mục'}
+          </button>
+          <span className="text-xs">Phiếu đã duyệt giữ nguyên người đã duyệt.</span>
+        </div>
+      )}
 
       <section className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 bg-white p-4">
         <button

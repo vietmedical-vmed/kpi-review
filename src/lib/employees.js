@@ -191,3 +191,47 @@ export async function buildDirectoryTemplate({ people, approvers }) {
   const buffer = await wb.xlsx.writeBuffer()
   return new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
 }
+
+/**
+ * Phiếu "Chờ duyệt" có người duyệt khác người duyệt trong danh mục.
+ * evals: [{ id, employee_key, manager_username, status, username }]
+ */
+export function approverMismatches(dir, evals) {
+  return evals.filter((e) => {
+    if (e.username || e.status === 'approved' || !e.employee_key) return false
+    const m = dir.get(e.employee_key)?.manager_username
+    return !!m && m !== e.manager_username
+  })
+}
+
+/**
+ * Đồng bộ người duyệt từ danh mục sang các phiếu CHƯA DUYỆT của người đó
+ * (phiếu đã duyệt giữ nguyên người đã duyệt). Chỉ admin chạy được (RLS).
+ * keys: giới hạn theo employee_key (bỏ trống = tất cả người có người duyệt trong danh mục).
+ * Trả { updated, failed: [chuỗi lỗi] }.
+ */
+export async function syncApprovers(dir, keys = null) {
+  const byMgr = new Map()
+  for (const d of dir.values()) {
+    if (!d.manager_username || (keys && !keys.includes(d.employee_key))) continue
+    if (!byMgr.has(d.manager_username)) byMgr.set(d.manager_username, [])
+    byMgr.get(d.manager_username).push(d.employee_key)
+  }
+  let updated = 0
+  const failed = []
+  for (const [mgr, ks] of byMgr) {
+    for (let i = 0; i < ks.length; i += 100) {
+      const { data, error } = await supabase
+        .from('evaluations')
+        .update({ manager_username: mgr })
+        .is('username', null)
+        .in('employee_key', ks.slice(i, i + 100))
+        .neq('status', 'approved')
+        .neq('manager_username', mgr)
+        .select('id')
+      if (error) failed.push(`${mgr}: ${error.message}`)
+      else updated += data?.length || 0
+    }
+  }
+  return { updated, failed }
+}
