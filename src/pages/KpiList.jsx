@@ -3,7 +3,7 @@
 //  • Người nhập: theo dõi trạng thái, mở phiếu để sửa khi còn Chờ duyệt.
 //  • Người duyệt / admin: mở phiếu để điều chỉnh rồi duyệt, hoặc duyệt nhiều phiếu.
 //  • Xuất Excel theo dữ liệu mới nhất, đúng biểu mẫu file đã upload.
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
@@ -162,6 +162,36 @@ export default function KpiList() {
   const allChecked = filtered.length > 0 && filtered.every((r) => selected.has(r.ev.id))
   function toggleAll() {
     setSelected(allChecked ? new Set() : new Set(filtered.map((r) => r.ev.id)))
+  }
+  // Chọn / bỏ chọn cả nhóm
+  function toggleMany(list, on) {
+    setSelected((prev) => {
+      const next = new Set(prev)
+      for (const r of list) on ? next.add(r.ev.id) : next.delete(r.ev.id)
+      return next
+    })
+  }
+
+  // ---- Dòng mẹ theo Team
+  const [groupTeam, setGroupTeam] = useState(true)
+  const [collapsed, setCollapsed] = useState(new Set())
+  const teamGroups = useMemo(() => {
+    const m = new Map()
+    for (const r of filtered) {
+      const k = r.team || NO_TEAM
+      if (!m.has(k)) m.set(k, [])
+      m.get(k).push(r)
+    }
+    return [...m.entries()]
+      .sort(([a], [b]) => (a === NO_TEAM) - (b === NO_TEAM) || a.localeCompare(b, 'vi'))
+      .map(([team, list]) => ({ team, list, sum: groupSummary(list, weights) }))
+  }, [filtered, weights])
+  function toggleCollapse(team) {
+    setCollapsed((prev) => {
+      const next = new Set(prev)
+      next.has(team) ? next.delete(team) : next.add(team)
+      return next
+    })
   }
 
   async function handleExport() {
@@ -333,6 +363,26 @@ Mục tiêu và kết quả của các phiếu này bị xoá theo. Không khôi
       {loading ? (
         <Spinner />
       ) : (
+        <>
+          <div className="mb-2 flex flex-wrap items-center gap-4 text-sm text-slate-600">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={groupTeam} onChange={(e) => setGroupTeam(e.target.checked)} />
+              Gom theo Team
+            </label>
+            {groupTeam && teamGroups.length > 1 && (
+              <>
+                <button onClick={() => setCollapsed(new Set())} className="text-brand-600 hover:underline">
+                  Mở tất cả
+                </button>
+                <button
+                  onClick={() => setCollapsed(new Set(teamGroups.map((g) => g.team)))}
+                  className="text-brand-600 hover:underline"
+                >
+                  Thu gọn tất cả
+                </button>
+              </>
+            )}
+          </div>
         <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
           <table className="w-full min-w-[1000px] text-sm">
             <thead className="bg-slate-50 text-left text-slate-600">
@@ -359,12 +409,38 @@ Mục tiêu và kết quả của các phiếu này bị xoá theo. Không khôi
                   </td>
                 </tr>
               )}
-              {filtered.map((r) => {
+              {groupTeam
+                ? teamGroups.map((g) => {
+                    const open = !collapsed.has(g.team)
+                    const nSel = g.list.filter((r) => selected.has(r.ev.id)).length
+                    return [
+                      <GroupRow
+                        key={`g:${g.team}`}
+                        group={g}
+                        open={open}
+                        checked={nSel === g.list.length}
+                        partial={nSel > 0 && nSel < g.list.length}
+                        onCheck={(on) => toggleMany(g.list, on)}
+                        onToggle={() => toggleCollapse(g.team)}
+                      />,
+                      ...(open ? g.list.map(renderRow) : []),
+                    ]
+                  })
+                : filtered.map(renderRow)}
+            </tbody>
+          </table>
+        </div>
+        </>
+      )}
+    </div>
+  )
+
+  function renderRow(r) {
                 const ev = r.ev
                 const needMe = !isApproved(ev) && r.perm.approve
                 return (
                   <tr key={ev.id} className="hover:bg-slate-50">
-                    <td className="px-3 py-2">
+                    <td className={`px-3 py-2 ${groupTeam ? 'pl-6' : ''}`}>
                       <input type="checkbox" checked={selected.has(ev.id)} onChange={() => toggle(ev.id)} />
                     </td>
                     <td className="px-3 py-2">
@@ -403,12 +479,84 @@ Mục tiêu và kết quả của các phiếu này bị xoá theo. Không khôi
                     </td>
                   </tr>
                 )
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
+  }
+}
+
+const NO_TEAM = '(Chưa có team)'
+
+// Tổng hợp 1 nhóm phiếu cho dòng mẹ
+function groupSummary(list, weights) {
+  const avg = (xs) => (xs.length ? round2(xs.reduce((a, b) => a + b, 0) / xs.length) : null)
+  const approved = list.filter((r) => isApproved(r.ev)).length
+  const finals = list.map((r) => r.final).filter((x) => x !== null)
+  return {
+    n: list.length,
+    approved,
+    pending: list.length - approved,
+    badWeight: list.filter((r) => {
+      const w = weights.get(r.ev.id)
+      return w !== undefined && Math.abs(round2(w) - 100) > 0.01
+    }).length,
+    self: avg(list.map((r) => Number(r.ev.self_total)).filter((x) => x > 0)),
+    mgr: avg(list.map((r) => Number(r.ev.manager_total)).filter((x) => x > 0)),
+    final: avg(finals),
+    pass: list.filter((r) => r.grade === 'ĐẠT').length,
+    graded: finals.length,
+    miens: [...new Set(list.map((r) => r.mien).filter(Boolean))],
+  }
+}
+
+function TriCheckbox({ checked, partial, onChange }) {
+  const ref = useRef(null)
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = partial
+  }, [partial])
+  return <input ref={ref} type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+}
+
+// Dòng mẹ: tên team, số phiếu, trạng thái, trung bình KQ, tỷ lệ ĐẠT — bấm để thu gọn / mở
+function GroupRow({ group, open, checked, partial, onCheck, onToggle }) {
+  const s = group.sum
+  return (
+    <tr className="cursor-pointer bg-slate-100 font-medium text-slate-800 hover:bg-slate-200/70" onClick={onToggle}>
+      <td className="px-3 py-2" onClick={(e) => e.stopPropagation()}>
+        <TriCheckbox checked={checked} partial={partial} onChange={onCheck} />
+      </td>
+      <td className="px-3 py-2" colSpan={3}>
+        <span className="mr-2 inline-block w-3 text-slate-500">{open ? '▾' : '▸'}</span>
+        {group.team}
+        <span className="ml-2 text-xs font-normal text-slate-500">
+          {s.n} phiếu{s.miens.length ? ` · ${s.miens.join(', ')}` : ''}
+        </span>
+      </td>
+      <td className="px-3 py-2 text-xs font-normal">
+        {s.pending > 0 && <span className="text-amber-700">{s.pending} chờ duyệt</span>}
+        {s.pending > 0 && s.approved > 0 && <span className="text-slate-400"> · </span>}
+        {s.approved > 0 && <span className="text-green-700">{s.approved} đã duyệt</span>}
+      </td>
+      <td className="px-3 py-2 text-right text-xs font-normal">
+        {s.badWeight > 0 ? (
+          <span className="font-semibold text-red-600">{s.badWeight} phiếu lệch</span>
+        ) : (
+          <span className="text-slate-400">Đủ 100%</span>
+        )}
+      </td>
+      <td className="px-3 py-2 text-right tabular-nums">{pct(s.self)}</td>
+      <td className="px-3 py-2 text-right tabular-nums">{pct(s.mgr)}</td>
+      <td className="px-3 py-2 text-xs">
+        {s.final === null ? (
+          <span className="text-slate-400">—</span>
+        ) : (
+          <>
+            <span className="font-semibold tabular-nums">TB {s.final}%</span>
+            <span className="ml-1 font-normal text-slate-500">
+              · ĐẠT {s.pass}/{s.graded}
+            </span>
+          </>
+        )}
+      </td>
+      <td></td>
+    </tr>
   )
 }
 
