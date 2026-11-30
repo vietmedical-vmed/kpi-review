@@ -62,8 +62,11 @@ async function findCandidates(period, keys, columns = '*') {
   return [...(a.data || []), ...(b.data || []).filter((e) => set.has(rowKey(e)))]
 }
 
-// Tên nhân viên lấy từ file: ô NHÂN VIÊN > tên sheet > phần đầu tên file
+// Tên nhân viên lấy từ file:
+//   file cả đội  -> tên sheet (quy định: tên sheet là họ tên)
+//   file 1 người -> ô NHÂN VIÊN > phần đầu tên file
 function nameFromFile(parsed) {
+  if (parsed.sheetName && parsed.personName) return { name: parsed.personName, from: 'Tên sheet' }
   const cell = (parsed.identity?.person || '').replace(/\s*\([^()]*\)\s*$/, '').trim()
   if (cell) return { name: cell, from: 'Ô NHÂN VIÊN trong file' }
   const fn = (parsed.personName || '').trim()
@@ -452,8 +455,9 @@ export default function ImportKpi() {
             {busy === 'parse' ? 'Đang đọc file...' : 'Kéo thả hoặc bấm để chọn file .xlsx (chọn được nhiều file)'}
           </span>
           <span className="mt-1 text-xs text-slate-500">
-            Mẫu chuẩn "Đăng kí & đánh giá KPI tháng" (1 người/file) hoặc file cả đội (mỗi sheet "KPI 11 - Họ tên" là 1
-            người).
+            <b>File 1 người:</b> mẫu chuẩn "Đăng kí & đánh giá KPI tháng" (2 sheet Đăng ký / Đánh giá).{' '}
+            <b>File cả đội:</b> mỗi sheet là 1 nhân viên, tên sheet là họ tên (vd "KPI 11 - Nguyễn Văn A"); không được có
+            sheet phụ lục, tổng hợp hay sheet ẩn — có thì cả file bị chặn.
           </span>
           <input
             ref={fileRef}

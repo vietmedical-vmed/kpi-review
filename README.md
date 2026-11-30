@@ -135,9 +135,10 @@ git push -u origin main
 Trang **1. Nhập KPI** nhận 2 dạng file (chọn được nhiều file, kéo thả được):
 
 - **Mẫu chuẩn** "Đăng kí & đánh giá KPI tháng": 2 sheet Đăng ký đầu tháng / Đánh giá cuối tháng, 1 người/file.
-- **File cả đội**: mỗi sheet `KPI 11 - Họ tên` là 1 người; sheet tổng hợp / phụ lục / sheet ẩn bị bỏ qua.
+- **File cả đội**: mỗi sheet là 1 nhân viên, **tên sheet là họ tên** (có thể kèm tiền tố `KPI 11 - `).
+  **Không được có** sheet phụ lục, tổng hợp hay sheet ẩn — có thì **chặn cả file**, báo tên các sheet cần xoá.
 
-Tên nhân viên: ô NHÂN VIÊN trong file > tên sheet > tên file; sửa tay được, có gợi ý tên đã có
+Tên nhân viên: file cả đội lấy tên sheet; file 1 người lấy ô NHÂN VIÊN > tên file; sửa tay được, có gợi ý tên đã có
 trong hệ thống khi gõ gần giống. Kiểm tra trước khi nhập: tổng trọng số = 100%, số trong 0–100%,
 trùng người/kỳ, kỳ bị khoá, phiếu đã duyệt (chặn ghi đè). File gốc được lưu (`kpi_files`, ≤ 8 MB)
 để xuất lại đúng biểu mẫu.
