@@ -4,8 +4,10 @@
 //      duyệt, số liệu, lỗi. Phiếu KHÔNG gắn tài khoản.
 //   3. Xác nhận -> ghi vào hệ thống ở trạng thái "Chờ duyệt", lưu kèm file gốc để
 //      xuất lại đúng biểu mẫu. Người nhập còn sửa được tới khi N+1/admin duyệt.
+// Hoặc "Nhập trực tiếp": tạo phiếu trống (có thể chép mục tiêu kỳ gần nhất) rồi
+// mở trang chi tiết phiếu để điền mục tiêu & kết quả ngay trên giao diện.
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
 import { DEFAULT_APPROVER, formatPeriod, gradeOf, normalizeName, isApproved, evalPermissions } from '../lib/constants'
@@ -89,6 +91,7 @@ export default function ImportKpi() {
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [result, setResult] = useState(null)
+  const [mode, setMode] = useState('file') // file | manual
 
   async function loadKnown() {
     const { data } = await supabase
@@ -366,17 +369,51 @@ export default function ImportKpi() {
     <div>
       <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-800">Nhập KPI từ file Excel</h1>
+          <h1 className="text-xl font-bold text-slate-800">Nhập KPI</h1>
           <p className="text-sm text-slate-500">
-            Chọn file → kiểm tra tên & số liệu ở bảng xem trước → <b>Xác nhận nhập</b>. Phiếu vào trạng thái{' '}
-            <b>Chờ duyệt</b>, bạn vẫn sửa được cho tới khi người duyệt duyệt.
+            Từ file Excel hoặc nhập trực tiếp trên giao diện. Phiếu vào trạng thái <b>Chờ duyệt</b>, bạn vẫn sửa được
+            cho tới khi người duyệt duyệt.
           </p>
         </div>
-        <button onClick={downloadTemplate} className="text-sm text-brand-600 hover:underline">
-          ⬇ Tải mẫu trống
-        </button>
+        {mode === 'file' && (
+          <button onClick={downloadTemplate} className="text-sm text-brand-600 hover:underline">
+            ⬇ Tải mẫu trống
+          </button>
+        )}
       </div>
 
+      <div className="mb-4 flex gap-2 border-b border-slate-200">
+        {[
+          ['file', 'Từ file Excel'],
+          ['manual', 'Nhập trực tiếp'],
+        ].map(([k, label]) => (
+          <button
+            key={k}
+            onClick={() => setMode(k)}
+            className={`-mb-px border-b-2 px-4 py-2 text-sm font-medium ${
+              mode === k ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-500 hover:text-slate-700'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {mode === 'manual' && (
+        <ManualCreate
+          periods={periods}
+          periodMap={periodMap}
+          initialPeriod={period}
+          people={people}
+          known={known}
+          knownList={knownList}
+          username={username}
+          isAdmin={isAdmin}
+        />
+      )}
+
+      {mode === 'file' && (
+      <>
       <Alert>{error}</Alert>
 
       <section className="mb-4 rounded-xl border border-slate-200 bg-white p-5">
@@ -523,7 +560,192 @@ export default function ImportKpi() {
           )}
         </section>
       )}
+      </>
+      )}
     </div>
+  )
+}
+
+// ------------------------------------------------- NHẬP TRỰC TIẾP
+// Tạo phiếu không gắn tài khoản (giống phiếu nhập từ file, chỉ không có file gốc),
+// rồi chuyển sang trang chi tiết để điền mục tiêu / kết quả.
+function ManualCreate({ periods, periodMap, initialPeriod, people, known, knownList, username, isAdmin }) {
+  const navigate = useNavigate()
+  const [name, setName] = useState('')
+  const [period, setPeriod] = useState(initialPeriod)
+  const [approver, setApprover] = useState(DEFAULT_APPROVER)
+  const [copyPrev, setCopyPrev] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [dup, setDup] = useState(null) // phiếu đã có cùng tên + kỳ
+
+  const key = normalizeName(name)
+  const hit = key ? known.get(key) : null
+  const suggest = useMemo(() => {
+    if (!key || hit) return null
+    return knownList
+      .map((k) => ({ ...k, d: editDistance(key, k.key) }))
+      .filter((k) => k.d > 0 && k.d <= Math.max(2, Math.floor(key.length / 8)))
+      .sort((a, b) => a.d - b.d)[0]?.name
+  }, [key, hit, knownList])
+
+  useEffect(() => setDup(null), [key, period])
+
+  // Phiếu gần nhất (trước kỳ đang tạo) của cùng nhân viên để chép mục tiêu
+  async function previousObjectives() {
+    const { data: evs } = await supabase
+      .from('evaluations')
+      .select('id, period')
+      .eq('employee_key', key)
+      .lt('period', period)
+      .order('period', { ascending: false })
+      .limit(1)
+    if (!evs?.length) return []
+    const { data: objs } = await supabase.from('objectives').select('*').eq('evaluation_id', evs[0].id).order('position')
+    return objs || []
+  }
+
+  async function handleCreate() {
+    setError('')
+    const nm = name.trim()
+    if (!nm) return setError('Chưa nhập họ tên nhân viên.')
+    if (!isPeriodAllowed(period)) return setError(`Kỳ ${formatPeriod(period)} nằm ngoài khoảng cho phép.`)
+    if (periodMap.get(period)?.is_open === false && !isAdmin) return setError(`Kỳ ${formatPeriod(period)} đã bị khoá.`)
+    const approverUn = approver || DEFAULT_APPROVER
+    setBusy(true)
+    try {
+      const cands = await findCandidates(period, [key], 'id, employee_key, employee_name, manager_username, username, status')
+      const ex = pickExisting(cands, key, approverUn)
+      if (ex) {
+        setDup(ex)
+        return
+      }
+      const prev = copyPrev && hit ? await previousObjectives() : []
+      const now = new Date().toISOString()
+      const { data: ev, error: insErr } = await supabase
+        .from('evaluations')
+        .insert({
+          username: null,
+          employee_name: nm,
+          employee_key: key,
+          manager_username: approverUn,
+          period,
+          status: 'submitted',
+          imported_by: username,
+          imported_at: now,
+          submitted_at: now,
+          source_file: 'Nhập trực tiếp',
+        })
+        .select('id')
+        .single()
+      if (insErr) throw new Error('không tạo được phiếu: ' + insErr.message)
+
+      if (prev.length) {
+        const { error: objErr } = await supabase.from('objectives').insert(
+          prev.map((o, i) => ({
+            evaluation_id: ev.id,
+            position: i + 1,
+            category: o.category,
+            name: o.name,
+            target: o.target,
+            measure_method: o.measure_method,
+            weight: o.weight,
+            reference_doc: o.reference_doc,
+            self_result: 0, // kết quả kỳ mới để trống
+            manager_result: null,
+          }))
+        )
+        if (objErr) throw new Error('đã tạo phiếu nhưng không chép được mục tiêu: ' + objErr.message)
+      }
+      navigate(`/phieu/${ev.id}`)
+    } catch (e) {
+      setError('Không tạo được: ' + (e.message || e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className="mb-4 rounded-xl border border-slate-200 bg-white p-5">
+      <p className="mb-4 text-sm text-slate-600">
+        Tạo phiếu cho 1 nhân viên rồi điền <b>mục tiêu, trọng số, kết quả</b> ở trang chi tiết phiếu. Không cần file
+        Excel — vẫn xuất Excel theo mẫu chuẩn được.
+      </p>
+      <Alert>{error}</Alert>
+      <datalist id="known-names-manual">
+        {knownList.map((k) => (
+          <option key={k.key} value={k.name} />
+        ))}
+      </datalist>
+      <div className="flex flex-wrap items-start gap-4">
+        <Field label="Họ tên nhân viên">
+          <input
+            value={name}
+            list="known-names-manual"
+            onChange={(e) => setName(e.target.value)}
+            placeholder="VD: Nguyễn Văn A"
+            className="input w-64"
+          />
+          {key && (
+            <div className={`mt-0.5 text-[11px] ${hit ? 'text-green-700' : 'text-amber-700'}`}>
+              {hit ? `✓ Đã có trong hệ thống (gần nhất ${formatPeriod(hit.period)})` : '• Nhân viên mới'}
+              {suggest && (
+                <>
+                  {' '}— có phải{' '}
+                  <button onClick={() => setName(suggest)} className="font-medium underline">
+                    {suggest}
+                  </button>
+                  ?
+                </>
+              )}
+            </div>
+          )}
+        </Field>
+        <Field label="Kỳ">
+          <select value={period} onChange={(e) => setPeriod(e.target.value)} className="input">
+            {periods.map((p) => (
+              <option key={p.period} value={p.period}>
+                {formatPeriod(p.period)} {p.is_open ? '' : '(đã khoá)'}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Người duyệt (N+1)">
+          <ApproverSelect
+            value={approver}
+            onChange={setApprover}
+            users={people.users}
+            managerSet={people.managerSet}
+            me={username}
+            className="input min-w-[18rem]"
+            emptyLabel="— Mặc định: Quản lý Khối Ngoại khoa —"
+          />
+        </Field>
+      </div>
+      {hit && (
+        <label className="mt-3 flex items-center gap-2 text-sm text-slate-700">
+          <input type="checkbox" checked={copyPrev} onChange={(e) => setCopyPrev(e.target.checked)} />
+          Chép mục tiêu & trọng số từ phiếu kỳ gần nhất (kết quả để trống)
+        </label>
+      )}
+      {dup && (
+        <div className="mt-3">
+          <Alert kind="info">
+            {dup.employee_name} đã có phiếu kỳ {formatPeriod(period)} ({isApproved(dup) ? 'Đã duyệt' : 'Chờ duyệt'}).{' '}
+            <Link to={`/phieu/${dup.id}`} className="font-medium underline">
+              Mở phiếu đó →
+            </Link>
+          </Alert>
+        </div>
+      )}
+      <button
+        onClick={handleCreate}
+        disabled={busy || !name.trim()}
+        className="mt-4 rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-50"
+      >
+        {busy ? 'Đang tạo...' : '+ Tạo phiếu & điền KPI'}
+      </button>
+    </section>
   )
 }
 

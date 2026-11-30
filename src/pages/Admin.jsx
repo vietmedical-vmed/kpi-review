@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
-import { formatPeriod } from '../lib/constants'
+import { displayName, formatPeriod, normalizeName } from '../lib/constants'
 import { loadPeriods } from '../lib/periods'
+import { loadPeople, userLabel } from '../lib/people'
+import { deleteEvaluations } from '../lib/evaluations'
 import Spinner from '../components/Spinner'
 
 export default function Admin() {
@@ -19,10 +21,14 @@ export default function Admin() {
         <TabButton active={tab === 'periods'} onClick={() => setTab('periods')}>
           Kỳ đánh giá
         </TabButton>
+        <TabButton active={tab === 'data'} onClick={() => setTab('data')}>
+          Dữ liệu nhân viên
+        </TabButton>
       </div>
       {tab === 'users' && <UsersTab />}
       {tab === 'org' && <OrgTab />}
       {tab === 'periods' && <PeriodsTab />}
+      {tab === 'data' && <EmployeeDataTab />}
     </div>
   )
 }
@@ -600,6 +606,169 @@ function PeriodsTab() {
                     className="rounded-md border border-slate-300 px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
                   >
                     {p.is_open ? 'Khoá kỳ' : 'Mở kỳ'}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
+// ─── DỮ LIỆU NHÂN VIÊN: admin xoá toàn bộ (hoặc theo kỳ) phiếu của từng người ───
+// Gom phiếu theo nhân viên: phiếu gắn tài khoản theo username, phiếu không TK theo
+// họ tên chuẩn hoá (mọi người duyệt). Mục tiêu xoá theo nhờ ON DELETE CASCADE.
+const personGroupKey = (e) => (e.username ? `u:${e.username}` : `n:${e.employee_key || normalizeName(e.employee_name)}`)
+
+function EmployeeDataTab() {
+  const [rows, setRows] = useState([])
+  const [people, setPeople] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [period, setPeriod] = useState('')
+  const [search, setSearch] = useState('')
+  const [busyKey, setBusyKey] = useState('')
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+
+  async function load() {
+    setLoading(true)
+    const [{ data, error: err }, pp] = await Promise.all([
+      supabase
+        .from('evaluations')
+        .select('id, username, employee_name, employee_key, manager_username, period, status, source_file_id')
+        .order('period', { ascending: false }),
+      people ? Promise.resolve(people) : loadPeople(),
+    ])
+    if (err) setError('Không tải được dữ liệu: ' + err.message)
+    setRows(data || [])
+    setPeople(pp)
+    setLoading(false)
+  }
+
+  useEffect(() => {
+    load()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const periodsInData = useMemo(() => [...new Set(rows.map((r) => r.period))].sort().reverse(), [rows])
+
+  const groups = useMemo(() => {
+    if (!people) return []
+    const m = new Map()
+    for (const e of rows) {
+      const k = personGroupKey(e)
+      if (!m.has(k)) m.set(k, { key: k, name: displayName(e, people.userMap.get(e.username)), username: e.username, all: [] })
+      m.get(k).all.push(e) // rows đã sắp kỳ mới -> cũ nên tên lấy theo kỳ gần nhất
+    }
+    const q = normalizeName(search)
+    return [...m.values()]
+      .map((g) => {
+        const evs = period ? g.all.filter((e) => e.period === period) : g.all
+        return {
+          ...g,
+          evs,
+          approved: evs.filter((e) => e.status === 'approved').length,
+          approvers: [...new Set(evs.map((e) => userLabel(people.userMap, e.manager_username)).filter(Boolean))],
+        }
+      })
+      .filter((g) => g.evs.length && (!q || normalizeName(g.name).includes(q) || (g.username || '').includes(q)))
+      .sort((a, b) => a.name.localeCompare(b.name, 'vi'))
+  }, [rows, people, period, search])
+
+  async function handleDelete(g) {
+    const scope = period ? `kỳ ${formatPeriod(period)}` : `TẤT CẢ ${new Set(g.evs.map((e) => e.period)).size} kỳ`
+    const typed = window.prompt(
+      `XOÁ VĨNH VIỄN ${g.evs.length} phiếu của "${g.name}" (${scope})` +
+        (g.approved ? `, trong đó ${g.approved} phiếu ĐÃ DUYỆT` : '') +
+        `.\nMục tiêu, kết quả, ý kiến của các phiếu này bị xoá theo. Không khôi phục được.\n\nGõ XOA để xác nhận:`
+    )
+    if (typed === null) return
+    if (typed.trim().toUpperCase() !== 'XOA') {
+      setError('Chưa xoá: phải gõ đúng XOA để xác nhận.')
+      return
+    }
+    setBusyKey(g.key)
+    setError('')
+    setMessage('')
+    try {
+      const n = await deleteEvaluations(g.evs)
+      setMessage(`Đã xoá ${n} phiếu của ${g.name} (${scope}).`)
+    } catch (e) {
+      setError('Không xoá được: ' + (e.message || e))
+    }
+    setBusyKey('')
+    load()
+  }
+
+  if (loading && !people) return <Spinner />
+
+  return (
+    <div>
+      <div className="mb-4 rounded-md bg-amber-50 px-4 py-3 text-sm text-amber-800">
+        Xoá <b>toàn bộ dữ liệu KPI</b> của 1 nhân viên (hoặc chỉ 1 kỳ), kể cả phiếu đã duyệt. Thao tác{' '}
+        <b>không khôi phục được</b>. Tài khoản đăng nhập và phân quyền không bị ảnh hưởng.
+      </div>
+      <div className="mb-4 flex flex-wrap items-end gap-3">
+        <label className="text-sm">
+          <span className="mb-1 block text-xs font-medium text-slate-600">Kỳ</span>
+          <select value={period} onChange={(e) => setPeriod(e.target.value)} className="input">
+            <option value="">Tất cả kỳ</option>
+            {periodsInData.map((p) => (
+              <option key={p} value={p}>
+                {formatPeriod(p)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="text-sm">
+          <span className="mb-1 block text-xs font-medium text-slate-600">Tìm nhân viên</span>
+          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Họ tên / username" className="input w-64" />
+        </label>
+        <span className="ml-auto text-sm text-slate-500">{groups.length} nhân viên</span>
+      </div>
+      {message && <div className="mb-3 rounded-md bg-green-50 px-3 py-2 text-sm text-green-700">{message}</div>}
+      {error && <div className="mb-3 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
+      <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+        <table className="w-full min-w-[760px] text-sm">
+          <thead className="bg-slate-50 text-left text-slate-600">
+            <tr>
+              <th className="px-4 py-3 font-medium">Nhân viên</th>
+              <th className="px-4 py-3 text-right font-medium">Số phiếu</th>
+              <th className="px-4 py-3 text-right font-medium">Đã duyệt</th>
+              <th className="px-4 py-3 font-medium">Kỳ</th>
+              <th className="px-4 py-3 font-medium">Người duyệt</th>
+              <th className="px-4 py-3"></th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {groups.length === 0 && (
+              <tr>
+                <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
+                  Không có dữ liệu.
+                </td>
+              </tr>
+            )}
+            {groups.map((g) => (
+              <tr key={g.key} className="align-top">
+                <td className="px-4 py-3">
+                  <div className="font-medium text-slate-800">{g.name}</div>
+                  {g.username && <div className="text-xs text-slate-400">TK: {g.username}</div>}
+                </td>
+                <td className="px-4 py-3 text-right tabular-nums">{g.evs.length}</td>
+                <td className="px-4 py-3 text-right tabular-nums">{g.approved}</td>
+                <td className="px-4 py-3 text-xs text-slate-600">
+                  {[...new Set(g.evs.map((e) => e.period))].map((p) => formatPeriod(p)).join(', ')}
+                </td>
+                <td className="px-4 py-3 text-xs text-slate-600">{g.approvers.join(', ') || '—'}</td>
+                <td className="px-4 py-3 text-right">
+                  <button
+                    onClick={() => handleDelete(g)}
+                    disabled={!!busyKey}
+                    className="rounded-md border border-red-300 px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-60"
+                  >
+                    {busyKey === g.key ? 'Đang xoá...' : period ? 'Xoá phiếu kỳ này' : 'Xoá toàn bộ dữ liệu'}
                   </button>
                 </td>
               </tr>

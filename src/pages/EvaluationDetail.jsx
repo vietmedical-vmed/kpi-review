@@ -70,7 +70,8 @@ export default function EvaluationDetail() {
     setEv(data)
     setPeople(pp)
     setDirectManager(kp?.manager_username || null)
-    setRows(objs || [])
+    // Phiếu mới tạo trên giao diện chưa có mục tiêu: sẵn 1 dòng trống để điền
+    setRows(objs?.length ? objs : data.status === 'approved' ? [] : [emptyRow()])
     setRemoved([])
     setForm({
       employee_name: data.employee_name || '',

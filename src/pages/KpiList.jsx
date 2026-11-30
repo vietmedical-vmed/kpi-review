@@ -19,6 +19,7 @@ import {
 import { loadPeriods } from '../lib/periods'
 import { loadPeople, userLabel } from '../lib/people'
 import { exportEvaluations } from '../lib/exportKpi'
+import { deleteEvaluations } from '../lib/evaluations'
 import { Alert, Field, GradeBadge, StatusBadge, pct } from '../components/ui'
 import Spinner from '../components/Spinner'
 
@@ -166,6 +167,35 @@ export default function KpiList() {
     }
   }
 
+  // Admin: xoá hẳn các phiếu đã chọn (kể cả phiếu đã duyệt)
+  async function handleDeleteSelected() {
+    if (!selRows.length) return
+    const nApproved = selRows.filter((r) => isApproved(r.ev)).length
+    const names = [...new Set(selRows.map((r) => r.name))]
+    const preview = names.slice(0, 8).join(', ') + (names.length > 8 ? `, … (+${names.length - 8})` : '')
+    if (
+      !window.confirm(
+        `XOÁ VĨNH VIỄN ${selRows.length} phiếu` +
+          (nApproved ? ` (trong đó ${nApproved} phiếu ĐÃ DUYỆT)` : '') +
+          ` của: ${preview}?
+
+Mục tiêu và kết quả của các phiếu này bị xoá theo. Không khôi phục được.`
+      )
+    )
+      return
+    setBusy('delete')
+    setError('')
+    setMessage('')
+    try {
+      const n = await deleteEvaluations(selRows.map((r) => r.ev))
+      setMessage(`Đã xoá ${n} phiếu.`)
+    } catch (e) {
+      setError('Không xoá được: ' + (e.message || e))
+    }
+    setBusy('')
+    load()
+  }
+
   if (!people) return <Spinner />
 
   return (
@@ -180,7 +210,7 @@ export default function KpiList() {
         </div>
         {canUpload && (
           <Link to="/nhap" className="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700">
-            + Nhập KPI từ Excel
+            + Nhập KPI
           </Link>
         )}
       </div>
@@ -230,6 +260,15 @@ export default function KpiList() {
               {busy === 'approve' ? 'Đang duyệt...' : `✓ Duyệt ${approvable.length} phiếu`}
             </button>
           )}
+          {isAdmin && selRows.length > 0 && (
+            <button
+              onClick={handleDeleteSelected}
+              disabled={!!busy}
+              className="rounded-md border border-red-300 bg-white px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:opacity-60"
+            >
+              {busy === 'delete' ? 'Đang xoá...' : `🗑 Xoá ${selRows.length} phiếu`}
+            </button>
+          )}
           <button
             onClick={handleExport}
             disabled={!!busy || !exportTargets.length}
@@ -267,7 +306,7 @@ export default function KpiList() {
               {filtered.length === 0 && (
                 <tr>
                   <td colSpan={9} className="px-4 py-10 text-center text-slate-400">
-                    Không có phiếu nào.{canUpload ? ' Bấm "Nhập KPI từ Excel" để bắt đầu.' : ''}
+                    Không có phiếu nào.{canUpload ? ' Bấm "Nhập KPI" để bắt đầu.' : ''}
                   </td>
                 </tr>
               )}
