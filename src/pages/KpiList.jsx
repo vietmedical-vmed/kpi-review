@@ -31,7 +31,7 @@ export default function KpiList() {
 
   const [periods, setPeriods] = useState([])
   const [people, setPeople] = useState(null)
-  const [period, setPeriod] = useState('')
+  const [period, setPeriod] = useState(null) // null = đang xác định kỳ mới nhất
   const [rows, setRows] = useState([])
   const [weights, setWeights] = useState(new Map()) // evaluation_id -> tổng trọng số (%)
   const [loading, setLoading] = useState(true)
@@ -47,10 +47,16 @@ export default function KpiList() {
 
   useEffect(() => {
     ;(async () => {
-      const [ps, pp, d] = await Promise.all([loadPeriods(12), loadPeople(), loadDirectory()])
+      const [ps, pp, d, { data: latest }] = await Promise.all([
+        loadPeriods(12),
+        loadPeople(),
+        loadDirectory(),
+        supabase.from('evaluations').select('period').order('period', { ascending: false }).limit(1),
+      ])
       setDir(d)
       setPeriods(ps)
       setPeople(pp)
+      setPeriod(latest?.[0]?.period || '') // mặc định kỳ mới nhất có phiếu
     })()
   }, [])
 
@@ -82,6 +88,7 @@ export default function KpiList() {
   }
 
   useEffect(() => {
+    if (period === null) return
     load()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [period])
@@ -285,8 +292,9 @@ Mục tiêu và kết quả của các phiếu này bị xoá theo. Không khôi
 
       <div className="mb-4 flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-3">
         <Field label="Kỳ">
-          <select value={period} onChange={(e) => setPeriod(e.target.value)} className="input">
+          <select value={period ?? ''} onChange={(e) => setPeriod(e.target.value)} className="input">
             <option value="">Tất cả kỳ</option>
+            {period && !periods.some((p) => p.period === period) && <option value={period}>{formatPeriod(period)}</option>}
             {periods.map((p) => (
               <option key={p.period} value={p.period}>
                 {formatPeriod(p.period)}
@@ -391,7 +399,7 @@ Mục tiêu và kết quả của các phiếu này bị xoá theo. Không khôi
                   <input type="checkbox" checked={allChecked} onChange={toggleAll} />
                 </th>
                 <th className="px-3 py-3 font-medium">Nhân viên</th>
-                <th className="px-3 py-3 font-medium">Kỳ</th>
+                <th className="px-3 py-3 font-medium">Vị trí</th>
                 <th className="px-3 py-3 font-medium">Người duyệt</th>
                 <th className="px-3 py-3 font-medium">Trạng thái</th>
                 <th className="px-3 py-3 text-right font-medium">Trọng số %</th>
@@ -446,13 +454,14 @@ Mục tiêu và kết quả của các phiếu này bị xoá theo. Không khôi
                     <td className="px-3 py-2">
                       <div className="font-medium text-slate-800">{r.name}</div>
                       <div className="text-xs text-slate-400">
-                        {[r.mien, r.team, r.vi_tri].filter(Boolean).join(' · ')}
-                        {(r.mien || r.team || r.vi_tri) && ' · '}
+                        {!period && `${formatPeriod(ev.period)} · `}
+                        {[r.mien, r.team].filter(Boolean).join(' · ')}
+                        {(r.mien || r.team) && ' · '}
                         Nhập bởi {r.uploader}
                         {ev.imported_at ? ` · ${new Date(ev.imported_at).toLocaleDateString('vi-VN')}` : ''}
                       </div>
                     </td>
-                    <td className="px-3 py-2 whitespace-nowrap">{formatPeriod(ev.period)}</td>
+                    <td className="px-3 py-2 text-slate-700">{r.vi_tri || <span className="text-slate-300">—</span>}</td>
                     <td className="px-3 py-2 text-slate-600">{r.approver}</td>
                     <td className="px-3 py-2">
                       <StatusBadge status={ev.status} />
