@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Navigate, useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
+import logo from '../assets/logo.png'
 
 const inputStyle = {
   width: '100%', padding: '8px 12px', border: '1px solid #dadde1', borderRadius: 6,
@@ -38,7 +39,7 @@ export default function Login() {
         boxShadow: '0 2px 4px rgba(0,0,0,0.1), 0 8px 16px rgba(0,0,0,0.1)',
         border: '1px solid #dadde1', padding: 24, width: '100%', maxWidth: 360, boxSizing: 'border-box',
       }}>
-        <img src="/logo.png" alt="VietMedical" style={{ height: 48, display: 'block', margin: '0 auto 24px' }} />
+        <img src={logo} alt="VietMedical" style={{ height: 48, display: 'block', margin: '0 auto 24px' }} />
         <h2 style={{ fontSize: 18, fontWeight: 700, margin: '0 0 20px', textAlign: 'center', textTransform: 'uppercase' }}>
           ĐÁNH GIÁ KPI HÀNG THÁNG
         </h2>
