@@ -28,6 +28,9 @@ const MAX_STORE_BYTES = 8 * 1024 * 1024 // file lớn hơn không lưu bản g�
 let seq = 0
 
 // Người duyệt thực tế của 1 dòng: không chọn thì là người duyệt mặc định
+// Trạng thái sau khi nhập: file có KQ của N+1 -> Đã duyệt, ngược lại Chờ duyệt
+const statusAfterImport = (parsed) => (parsed.hasManagerResults ? 'approved' : 'submitted')
+
 // Người duyệt: chọn tay > người duyệt trong Danh mục nhân viên > mặc định (QL Khối Ngoại khoa)
 const approverOf = (it, dir) =>
   it.approver || dir?.get(normalizeName(it.employeeName))?.manager_username || DEFAULT_APPROVER
@@ -238,7 +241,8 @@ export default function ImportKpi() {
     const ev = existingOf(it)
     if (ev) {
       const perm = evalPermissions(ev, { username, isAdmin, canUpload })
-      if (isApproved(ev)) out.push('Phiếu kỳ này đã được duyệt — người duyệt cần "Bỏ duyệt" trước khi nhập lại.')
+      if (isApproved(ev) && !perm.approve)
+        out.push('Phiếu kỳ này đã được duyệt — người duyệt cần "Bỏ duyệt" trước khi nhập lại.')
       else if (!perm.edit) out.push(`Phiếu kỳ này do ${ev.imported_by || 'người khác'} nhập — bạn không có quyền ghi đè.`)
     }
     return out
@@ -270,7 +274,10 @@ export default function ImportKpi() {
     const key = normalizeName(name)
     const approverUn = approverOf(it, dir)
     let ev = pickExisting(await findCandidates(it.period, [key]), key, approverUn)
-    if (ev && isApproved(ev)) throw new Error('phiếu đã được duyệt')
+    if (ev && isApproved(ev) && !evalPermissions(ev, { username, isAdmin, canUpload }).approve)
+      throw new Error('phiếu đã được duyệt')
+    // File đã có KQ của N+1 = N+1 đã chấm/duyệt trước khi làm file tổng hợp -> Đã duyệt
+    const status = statusAfterImport(p)
 
     const fileId = await storeFile(it.fileKey, fileCache)
     const now = new Date().toISOString()
@@ -318,7 +325,7 @@ export default function ImportKpi() {
         employee_name: name,
         employee_key: key,
         manager_username: approverUn,
-        status: 'submitted',
+        status,
         self_total: p.totals.self,
         manager_total: p.totals.manager,
         registration_comment: p.registrationComment || null,
@@ -329,6 +336,8 @@ export default function ImportKpi() {
         imported_at: now,
         imported_by: username,
         submitted_at: ev.submitted_at || now,
+        reviewed_at: status === 'approved' ? ev.reviewed_at || now : ev.reviewed_at,
+        approved_at: status === 'approved' ? ev.approved_at || now : null,
       })
       .eq('id', ev.id)
     if (upErr) throw new Error('không cập nhật được phiếu: ' + upErr.message)
@@ -381,7 +390,7 @@ export default function ImportKpi() {
           <h1 className="text-xl font-bold text-slate-800">Nhập KPI</h1>
           <p className="text-sm text-slate-500">
             Từ file Excel hoặc nhập trực tiếp trên giao diện. Phiếu vào trạng thái <b>Chờ duyệt</b>, bạn vẫn sửa được
-            cho tới khi người duyệt duyệt.
+            cho tới khi người duyệt duyệt. File đã có <b>KQ của N+1</b> được ghi thẳng là <b>Đã duyệt</b>.
           </p>
         </div>
         {mode === 'file' && (
@@ -839,12 +848,18 @@ function PreviewRows({ it, errs, ev, check, open, periods, people, dir, me, onTo
             <div>
               <StatusBadge status={ev.status} />
               <div className="mt-0.5 text-[11px] text-slate-500">
-                {isApproved(ev) ? 'Đã khoá' : 'Sẽ cập nhật'}
+                Sẽ cập nhật
                 {ev.manager_username && ev.manager_username !== approverOf(it, dir) ?` · đang ở ${userLabel(people.userMap, ev.manager_username)}` : ''}
               </div>
             </div>
           ) : (
             <span className="text-xs text-slate-500">Tạo mới</span>
+          )}
+          {!p.fatal && (
+            <div className="mt-1 text-[11px] text-slate-500">
+              → <StatusBadge status={statusAfterImport(p)} />
+              {p.hasManagerResults && <div>Có KQ của N+1</div>}
+            </div>
           )}
         </td>
         <td className="whitespace-nowrap px-3 py-2 text-right">

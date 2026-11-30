@@ -140,7 +140,8 @@ Trang **1. Nhập KPI** nhận 2 dạng file (chọn được nhiều file, kéo
 
 Tên nhân viên: file cả đội lấy tên sheet; file 1 người lấy ô NHÂN VIÊN > tên file; sửa tay được, có gợi ý tên đã có
 trong hệ thống khi gõ gần giống. Kiểm tra trước khi nhập: tổng trọng số = 100%, số trong 0–100%,
-trùng người/kỳ, kỳ bị khoá, phiếu đã duyệt (chặn ghi đè). File gốc được lưu (`kpi_files`, ≤ 8 MB)
+trùng người/kỳ, kỳ bị khoá, phiếu đã duyệt (chỉ người duyệt / admin ghi đè). Phiếu có KQ của N+1 trong file
+được ghi thẳng **Đã duyệt** (migration `20261130010000_import_approved.sql`), còn lại Chờ duyệt. File gốc được lưu (`kpi_files`, ≤ 8 MB)
 để xuất lại đúng biểu mẫu.
 
 ---
