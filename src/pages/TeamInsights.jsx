@@ -220,7 +220,10 @@ export default function TeamInsights() {
       objBy.get(o.evaluation_id).push(o)
     }
     const prev = shiftPeriod(period || currentPeriod(), -1)
-    const keys = [...scopeNames, ...naPeople.keys()]
+    // Nhân sự = người trong danh mục / có phiếu. Tài khoản đăng nhập (users dùng chung của DA:
+    // quản lý, admin...) chỉ tính khi chính họ có phiếu — không phải ai có tài khoản cũng là nhân viên KPI.
+    const hasOwnEval = new Set(evals.filter((e) => e.username).map((e) => e.username))
+    const keys = [...scopeNames.filter((un) => hasOwnEval.has(un)), ...naPeople.keys()]
     return keys.map((key) => {
       const na = naPeople.get(key)
       const un = na ? '' : key
