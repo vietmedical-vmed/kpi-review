@@ -15,6 +15,7 @@ import {
   gradeOf,
   hasResult,
   isApproved,
+  round2,
 } from '../lib/constants'
 import { loadPeriods } from '../lib/periods'
 import { loadPeople, userLabel } from '../lib/people'
@@ -31,6 +32,7 @@ export default function KpiList() {
   const [people, setPeople] = useState(null)
   const [period, setPeriod] = useState('')
   const [rows, setRows] = useState([])
+  const [weights, setWeights] = useState(new Map()) // evaluation_id -> tổng trọng số (%)
   const [loading, setLoading] = useState(true)
   const [status, setStatus] = useState('') // '' | pending | approved
   const [role, setRole] = useState('') // '' | mine | approve
@@ -58,7 +60,19 @@ export default function KpiList() {
     if (period) q = q.eq('period', period)
     const { data, error: err } = await q
     if (err) setError('Không tải được danh sách: ' + err.message)
-    setRows(data || [])
+    const list = data || []
+    // Tổng trọng số mỗi phiếu = cộng trọng số các mục tiêu (chia lô để URL không quá dài)
+    const w = new Map()
+    const ids = list.map((e) => e.id)
+    for (let i = 0; i < ids.length; i += 150) {
+      const { data: objs } = await supabase
+        .from('objectives')
+        .select('evaluation_id, weight')
+        .in('evaluation_id', ids.slice(i, i + 150))
+      for (const o of objs || []) w.set(o.evaluation_id, (w.get(o.evaluation_id) || 0) + (Number(o.weight) || 0))
+    }
+    setWeights(w)
+    setRows(list)
     setSelected(new Set())
     setLoading(false)
   }
@@ -296,6 +310,7 @@ Mục tiêu và kết quả của các phiếu này bị xoá theo. Không khôi
                 <th className="px-3 py-3 font-medium">Kỳ</th>
                 <th className="px-3 py-3 font-medium">Người duyệt</th>
                 <th className="px-3 py-3 font-medium">Trạng thái</th>
+                <th className="px-3 py-3 text-right font-medium">Trọng số %</th>
                 <th className="px-3 py-3 text-right font-medium">KQ N</th>
                 <th className="px-3 py-3 text-right font-medium">KQ N+1</th>
                 <th className="px-3 py-3 font-medium">Cuối cùng</th>
@@ -305,7 +320,7 @@ Mục tiêu và kết quả của các phiếu này bị xoá theo. Không khôi
             <tbody className="divide-y divide-slate-100">
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="px-4 py-10 text-center text-slate-400">
+                  <td colSpan={10} className="px-4 py-10 text-center text-slate-400">
                     Không có phiếu nào.{canUpload ? ' Bấm "Nhập KPI" để bắt đầu.' : ''}
                   </td>
                 </tr>
@@ -329,6 +344,9 @@ Mục tiêu và kết quả của các phiếu này bị xoá theo. Không khôi
                     <td className="px-3 py-2 text-slate-600">{r.approver}</td>
                     <td className="px-3 py-2">
                       <StatusBadge status={ev.status} />
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      <WeightCell value={weights.get(ev.id)} />
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums">{pct(Number(ev.self_total) || null)}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{pct(Number(ev.manager_total) || null)}</td>
@@ -355,6 +373,18 @@ Mục tiêu và kết quả của các phiếu này bị xoá theo. Không khôi
         </div>
       )}
     </div>
+  )
+}
+
+// Tổng trọng số: đỏ khi khác 100% để người duyệt thấy ngay
+function WeightCell({ value }) {
+  if (value === undefined) return <span className="text-xs text-slate-400">—</span>
+  const w = round2(value)
+  const ok = Math.abs(w - 100) <= 0.01
+  return (
+    <span className={`tabular-nums ${ok ? 'text-slate-700' : 'font-semibold text-red-600'}`} title={ok ? '' : 'Tổng trọng số phải bằng 100%'}>
+      {w}%
+    </span>
   )
 }
 
