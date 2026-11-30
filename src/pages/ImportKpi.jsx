@@ -20,6 +20,7 @@ import {
 } from '../lib/excel'
 import { defaultPeriod, isPeriodAllowed, loadPeriods } from '../lib/periods'
 import { editDistance, loadPeople, userLabel } from '../lib/people'
+import { loadDirectory } from '../lib/employees'
 import { Alert, ApproverSelect, Field, GradeBadge, StatusBadge, pct } from '../components/ui'
 import Spinner from '../components/Spinner'
 
@@ -27,7 +28,9 @@ const MAX_STORE_BYTES = 8 * 1024 * 1024 // file lớn hơn không lưu bản g�
 let seq = 0
 
 // Người duyệt thực tế của 1 dòng: không chọn thì là người duyệt mặc định
-const approverOf = (it) => it.approver || DEFAULT_APPROVER
+// Người duyệt: chọn tay > người duyệt trong Danh mục nhân viên > mặc định (QL Khối Ngoại khoa)
+const approverOf = (it, dir) =>
+  it.approver || dir?.get(normalizeName(it.employeeName))?.manager_username || DEFAULT_APPROVER
 
 // Khoá họ tên của 1 phiếu. Phiếu cũ gắn tài khoản (nhập trước khi bỏ gắn TK) chưa có
 // employee_key -> chuẩn hoá từ employee_name, để nhập lại vẫn khớp đúng phiếu cũ.
@@ -85,6 +88,7 @@ export default function ImportKpi() {
   const [periods, setPeriods] = useState([])
   const [period, setPeriod] = useState('')
   const [people, setPeople] = useState({ users: [], userMap: new Map(), managerSet: new Set() })
+  const [dir, setDir] = useState(new Map()) // danh mục nhân viên (người duyệt mặc định theo tên)
   const [approver, setApprover] = useState('')
   const [known, setKnown] = useState(new Map()) // employee_key -> { name, period }
   const [items, setItems] = useState([])
@@ -112,12 +116,13 @@ export default function ImportKpi() {
 
   useEffect(() => {
     ;(async () => {
-      const [ps, pp, kn] = await Promise.all([loadPeriods(), loadPeople(), loadKnown()])
+      const [ps, pp, kn, d] = await Promise.all([loadPeriods(), loadPeople(), loadKnown(), loadDirectory()])
+      setDir(d)
       setPeriods(ps)
       setPeriod(defaultPeriod(ps))
       setPeople(pp)
       setKnown(kn)
-      setApprover(DEFAULT_APPROVER)
+      setApprover('') // tự động theo danh mục
       setLoading(false)
     })()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -192,7 +197,7 @@ export default function ImportKpi() {
   // Phiếu hiện có sẽ bị cập nhật: ưu tiên phiếu cùng người duyệt
   function existingOf(it, map = existing) {
     const key = normalizeName(it.employeeName)
-    return pickExisting(map[`${key}|${it.period}`], key, approverOf(it))
+    return pickExisting(map[`${key}|${it.period}`], key, approverOf(it, dir))
   }
 
   function updateItem(id, changes) {
@@ -263,7 +268,7 @@ export default function ImportKpi() {
     const p = it.parsed
     const name = it.employeeName.trim()
     const key = normalizeName(name)
-    const approverUn = approverOf(it)
+    const approverUn = approverOf(it, dir)
     let ev = pickExisting(await findCandidates(it.period, [key]), key, approverUn)
     if (ev && isApproved(ev)) throw new Error('phiếu đã được duyệt')
 
@@ -409,6 +414,7 @@ export default function ImportKpi() {
           periodMap={periodMap}
           initialPeriod={period}
           people={people}
+          dir={dir}
           known={known}
           knownList={knownList}
           username={username}
@@ -422,7 +428,7 @@ export default function ImportKpi() {
 
       <section className="mb-4 rounded-xl border border-slate-200 bg-white p-5">
         <div className="mb-4 flex flex-wrap items-end gap-4">
-          <Field label="Người duyệt (N+1) — áp cho các file chọn tiếp theo; để trống = Quản lý Khối Ngoại khoa">
+          <Field label="Người duyệt (N+1) — áp cho các file chọn tiếp theo">
             <ApproverSelect
               value={approver}
               onChange={changeApprover}
@@ -430,7 +436,7 @@ export default function ImportKpi() {
               managerSet={people.managerSet}
               me={username}
               className="input min-w-[18rem]"
-              emptyLabel="— Mặc định: Quản lý Khối Ngoại khoa —"
+              emptyLabel="— Tự động: theo danh mục nhân viên, không có thì QL Khối Ngoại khoa —"
             />
           </Field>
           <Field label="Kỳ mặc định (khi file không ghi kỳ)">
@@ -522,6 +528,7 @@ export default function ImportKpi() {
                     open={expanded === it.id}
                     periods={periods}
                     people={people}
+                    dir={dir}
                     me={username}
                     onToggle={() => setExpanded(expanded === it.id ? null : it.id)}
                     onChange={(c) => updateItem(it.id, c)}
@@ -574,11 +581,11 @@ export default function ImportKpi() {
 // ------------------------------------------------- NHẬP TRỰC TIẾP
 // Tạo phiếu không gắn tài khoản (giống phiếu nhập từ file, chỉ không có file gốc),
 // rồi chuyển sang trang chi tiết để điền mục tiêu / kết quả.
-function ManualCreate({ periods, periodMap, initialPeriod, people, known, knownList, username, isAdmin }) {
+function ManualCreate({ periods, periodMap, initialPeriod, people, dir, known, knownList, username, isAdmin }) {
   const navigate = useNavigate()
   const [name, setName] = useState('')
   const [period, setPeriod] = useState(initialPeriod)
-  const [approver, setApprover] = useState(DEFAULT_APPROVER)
+  const [approver, setApprover] = useState('') // tự động theo danh mục
   const [copyPrev, setCopyPrev] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -616,7 +623,7 @@ function ManualCreate({ periods, periodMap, initialPeriod, people, known, knownL
     if (!nm) return setError('Chưa nhập họ tên nhân viên.')
     if (!isPeriodAllowed(period)) return setError(`Kỳ ${formatPeriod(period)} nằm ngoài khoảng cho phép.`)
     if (periodMap.get(period)?.is_open === false && !isAdmin) return setError(`Kỳ ${formatPeriod(period)} đã bị khoá.`)
-    const approverUn = approver || DEFAULT_APPROVER
+    const approverUn = approverOf({ approver, employeeName: nm }, dir)
     setBusy(true)
     try {
       const cands = await findCandidates(period, [key], 'id, employee_key, employee_name, manager_username, username, status')
@@ -723,7 +730,7 @@ function ManualCreate({ periods, periodMap, initialPeriod, people, known, knownL
             managerSet={people.managerSet}
             me={username}
             className="input min-w-[18rem]"
-            emptyLabel="— Mặc định: Quản lý Khối Ngoại khoa —"
+            emptyLabel="— Tự động: theo danh mục nhân viên, không có thì QL Khối Ngoại khoa —"
           />
         </Field>
       </div>
@@ -754,7 +761,7 @@ function ManualCreate({ periods, periodMap, initialPeriod, people, known, knownL
   )
 }
 
-function PreviewRows({ it, errs, ev, check, open, periods, people, me, onToggle, onChange, onRemove }) {
+function PreviewRows({ it, errs, ev, check, open, periods, people, dir, me, onToggle, onChange, onRemove }) {
   const p = it.parsed
   const ok = errs.length === 0
   const hasResult = !p.fatal && (p.hasSelfResults || p.hasManagerResults)
@@ -817,8 +824,11 @@ function PreviewRows({ it, errs, ev, check, open, periods, people, me, onToggle,
             managerSet={people.managerSet}
             me={me}
             className="input w-52 text-xs"
-            emptyLabel="— Mặc định: QL Khối Ngoại khoa —"
+            emptyLabel="— Tự động (danh mục / QL Khối Ngoại khoa) —"
           />
+          {!it.approver && (
+            <div className="mt-0.5 text-[11px] text-slate-500">→ {userLabel(people.userMap, approverOf(it, dir))}</div>
+          )}
         </td>
         <td className="px-3 py-2 text-right tabular-nums">{p.fatal ? '—' : p.objectives.length}</td>
         <td className="px-3 py-2 text-right tabular-nums">{p.fatal || !p.hasSelfResults ? '—' : pct(p.totals.self)}</td>
@@ -830,7 +840,7 @@ function PreviewRows({ it, errs, ev, check, open, periods, people, me, onToggle,
               <StatusBadge status={ev.status} />
               <div className="mt-0.5 text-[11px] text-slate-500">
                 {isApproved(ev) ? 'Đã khoá' : 'Sẽ cập nhật'}
-                {ev.manager_username && ev.manager_username !== approverOf(it) ?` · đang ở ${userLabel(people.userMap, ev.manager_username)}` : ''}
+                {ev.manager_username && ev.manager_username !== approverOf(it, dir) ?` · đang ở ${userLabel(people.userMap, ev.manager_username)}` : ''}
               </div>
             </div>
           ) : (

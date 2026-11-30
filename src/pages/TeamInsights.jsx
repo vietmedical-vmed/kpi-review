@@ -16,10 +16,13 @@ import {
   STATUS_LABELS,
   STATUS_COLORS,
   GRADE_COLORS,
+  DEFAULT_APPROVER,
+  normalizeName,
 } from '../lib/constants'
 import { buildTeamSummary, downloadBlob } from '../lib/excel'
 import Spinner from '../components/Spinner'
 import { loadPeriods } from '../lib/periods'
+import { loadDirectory } from '../lib/employees'
 
 const TREND_MONTHS = 6
 
@@ -85,6 +88,9 @@ export default function TeamInsights() {
   const [scope, setScope] = useState('tree') // tree | direct
   const [mien, setMien] = useState('')
   const [bu, setBu] = useState('')
+  const [team, setTeam] = useState('')
+  const [viTri, setViTri] = useState('')
+  const [dir, setDir] = useState(new Map()) // danh mục nhân viên: Miền / Team / Vị trí
   const [statusFilter, setStatusFilter] = useState('')
   const [search, setSearch] = useState('')
   const [groupBy, setGroupBy] = useState('manager')
@@ -94,11 +100,13 @@ export default function TeamInsights() {
   // ---------- tải danh mục người + kỳ
   useEffect(() => {
     ;(async () => {
-      const [ps, { data: kp }, { data: us }] = await Promise.all([
+      const [ps, { data: kp }, { data: us }, d] = await Promise.all([
         loadPeriods(12),
         supabase.from('kpi_profiles').select('username, manager_username'),
         supabase.from('kpi_users').select('username, ho_va_ten, mien, bu').order('ho_va_ten'),
+        loadDirectory(),
       ])
+      setDir(d)
       setPeriods(ps || [])
       const cur = currentPeriod()
       // Mặc định: kỳ gần nhất đã qua (đánh giá cuối tháng) nếu có, không thì kỳ mới nhất
@@ -194,7 +202,17 @@ export default function TeamInsights() {
       const k = personKey(e)
       if (e.employee_name && !fileName.has(k)) fileName.set(k, e.employee_name)
       if (e.username) continue
-      if (!naPeople.has(k)) naPeople.set(k, { name: e.employee_name, manager: e.manager_username })
+      if (!naPeople.has(k)) naPeople.set(k, { name: e.employee_name, manager: e.manager_username, ekey: e.employee_key })
+    }
+    // Nhân viên trong danh mục (đang làm) thuộc phạm vi nhưng chưa có phiếu nào trong 6 kỳ
+    // -> vẫn hiện để thấy "Chưa có phiếu"
+    const seenKeys = new Set([...naPeople.values()].map((x) => x.ekey))
+    const mgrScope = isAdmin && scope === 'tree' ? null : new Set(scope === 'direct' ? [username] : [username, ...scopeNames])
+    for (const d of dir.values()) {
+      if (!d.active || seenKeys.has(d.employee_key)) continue
+      const m = d.manager_username || DEFAULT_APPROVER
+      if (mgrScope && !mgrScope.has(m)) continue
+      naPeople.set(`name:${d.employee_key}|${m}`, { name: d.ho_va_ten, manager: m, ekey: d.employee_key })
     }
     const objBy = new Map()
     for (const o of objectives) {
@@ -213,14 +231,18 @@ export default function TeamInsights() {
       const fin = done ? finalScore(ev) : null
       const reviewed = !!ev && Number(ev.manager_total) > 0
       const mgrName = na ? na.manager : managerOf.get(un)
+      const o = dir.get(na ? na.ekey : normalizeName(u.ho_va_ten)) || {}
       return {
         key,
         username: un,
         noAccount: !!na,
         // Tên lấy từ file Excel (kỳ đang xem, rồi kỳ gần nhất); chỉ dùng tên hệ thống khi chưa từng nhập file
         ho_va_ten: ev?.employee_name || fileName.get(key) || u.ho_va_ten || un,
-        mien: u.mien || '',
+        mien: o.mien || u.mien || '',
         bu: u.bu || '',
+        team: o.team || '',
+        vi_tri: o.vi_tri || '',
+        inactive: o.active === false,
         managerUsername: mgrName || '',
         manager: userMap.get(mgrName)?.ho_va_ten || mgrName || '',
         evaluation: ev,
@@ -234,20 +256,26 @@ export default function TeamInsights() {
         prevFinal: pe ? finalScore(pe) : null,
       }
     })
-  }, [scopeNames, userMap, managerOf, evals, objectives, period])
+  }, [scopeNames, userMap, managerOf, evals, objectives, period, dir, isAdmin, scope, username])
 
   const mienOptions = useMemo(() => [...new Set(people.map((p) => p.mien).filter(Boolean))].sort(), [people])
   const buOptions = useMemo(() => [...new Set(people.map((p) => p.bu).filter(Boolean))].sort(), [people])
+  const teamOptions = useMemo(() => [...new Set(people.map((p) => p.team).filter(Boolean))].sort(), [people])
+  const viTriOptions = useMemo(() => [...new Set(people.map((p) => p.vi_tri).filter(Boolean))].sort(), [people])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return people.filter(
       (p) =>
+        // Người đã nghỉ (theo danh mục) chỉ hiện khi có phiếu ở kỳ đang xem
+        (!p.inactive || p.evaluation) &&
         (!mien || p.mien === mien) &&
         (!bu || p.bu === bu) &&
+        (!team || p.team === team) &&
+        (!viTri || p.vi_tri === viTri) &&
         (!q || p.ho_va_ten.toLowerCase().includes(q) || p.username.toLowerCase().includes(q))
     )
-  }, [people, mien, bu, search])
+  }, [people, mien, bu, team, viTri, search])
 
   // ---------- chỉ số tổng
   const kpis = useMemo(() => {
@@ -283,7 +311,7 @@ export default function TeamInsights() {
   )
 
   const groups = useMemo(() => {
-    const keyOf = (p) => (groupBy === 'mien' ? p.mien : groupBy === 'bu' ? p.bu : p.manager) || '(Chưa gán)'
+    const keyOf = (p) => (groupBy === 'manager' ? p.manager : p[groupBy]) || '(Chưa gán)'
     const m = new Map()
     for (const p of filtered) {
       const k = keyOf(p)
@@ -437,14 +465,32 @@ export default function TeamInsights() {
             ))}
           </select>
         </Field>
-        <Field label="BU">
-          <select value={bu} onChange={(e) => setBu(e.target.value)} className="input">
+        <Field label="Team">
+          <select value={team} onChange={(e) => setTeam(e.target.value)} className="input">
             <option value="">Tất cả</option>
-            {buOptions.map((x) => (
+            {teamOptions.map((x) => (
               <option key={x}>{x}</option>
             ))}
           </select>
         </Field>
+        <Field label="Vị trí">
+          <select value={viTri} onChange={(e) => setViTri(e.target.value)} className="input">
+            <option value="">Tất cả</option>
+            {viTriOptions.map((x) => (
+              <option key={x}>{x}</option>
+            ))}
+          </select>
+        </Field>
+        {buOptions.length > 0 && (
+          <Field label="BU">
+            <select value={bu} onChange={(e) => setBu(e.target.value)} className="input">
+              <option value="">Tất cả</option>
+              {buOptions.map((x) => (
+                <option key={x}>{x}</option>
+              ))}
+            </select>
+          </Field>
+        )}
         <Field label="Tìm nhân viên">
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Tên / username" className="input w-48" />
         </Field>
@@ -560,7 +606,9 @@ export default function TeamInsights() {
                 <select value={groupBy} onChange={(e) => setGroupBy(e.target.value)} className="input py-1 text-xs">
                   <option value="manager">Theo quản lý trực tiếp</option>
                   <option value="mien">Theo Miền</option>
-                  <option value="bu">Theo BU</option>
+                  <option value="team">Theo Team</option>
+                  <option value="vi_tri">Theo Vị trí</option>
+                  {buOptions.length > 0 && <option value="bu">Theo BU</option>}
                 </select>
               }
             >
@@ -756,7 +804,7 @@ export default function TeamInsights() {
                 <thead className="bg-slate-50 text-left text-xs text-slate-600">
                   <tr>
                     <Th k="ho_va_ten" sort={sort} onSort={toggleSort}>Nhân viên</Th>
-                    <Th k="mien" sort={sort} onSort={toggleSort}>Miền / BU</Th>
+                    <Th k="mien" sort={sort} onSort={toggleSort}>Miền / Team / Vị trí</Th>
                     <Th k="manager" sort={sort} onSort={toggleSort}>QL trực tiếp</Th>
                     <Th k="stage" sort={sort} onSort={toggleSort}>Trạng thái</Th>
                     <Th k="self" sort={sort} onSort={toggleSort} right>KQ N</Th>
@@ -779,7 +827,7 @@ export default function TeamInsights() {
                             {p.noAccount ? 'Không có tài khoản' : p.username} · {p.objectives.length} mục tiêu
                           </div>
                         </td>
-                        <td className="px-3 py-2 text-slate-600">{[p.mien, p.bu].filter(Boolean).join(' · ') || '—'}</td>
+                        <td className="px-3 py-2 text-slate-600">{[p.mien, p.team || p.bu, p.vi_tri].filter(Boolean).join(' · ') || '—'}</td>
                         <td className="px-3 py-2 text-slate-600">{p.manager || '—'}</td>
                         <td className="px-3 py-2">
                           {p.evaluation ? (

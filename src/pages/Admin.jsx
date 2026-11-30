@@ -5,18 +5,22 @@ import { loadPeriods } from '../lib/periods'
 import { loadPeople, userLabel } from '../lib/people'
 import { deleteEvaluations } from '../lib/evaluations'
 import Spinner from '../components/Spinner'
+import EmployeeDirectory from './EmployeeDirectory'
 
 export default function Admin() {
   const [tab, setTab] = useState('users')
   return (
     <div>
       <h1 className="mb-4 text-xl font-bold text-slate-800">Quản trị hệ thống</h1>
-      <div className="mb-6 flex gap-2 border-b border-slate-200">
+      <div className="mb-6 flex gap-2 overflow-x-auto border-b border-slate-200">
         <TabButton active={tab === 'users'} onClick={() => setTab('users')}>
           Nhân sự & phân quyền
         </TabButton>
+        <TabButton active={tab === 'directory'} onClick={() => setTab('directory')}>
+          Danh mục nhân viên
+        </TabButton>
         <TabButton active={tab === 'org'} onClick={() => setTab('org')}>
-          Sơ đồ tổ chức
+          Sơ đồ tổ chức (tài khoản)
         </TabButton>
         <TabButton active={tab === 'periods'} onClick={() => setTab('periods')}>
           Kỳ đánh giá
@@ -26,6 +30,7 @@ export default function Admin() {
         </TabButton>
       </div>
       {tab === 'users' && <UsersTab />}
+      {tab === 'directory' && <EmployeeDirectory />}
       {tab === 'org' && <OrgTab />}
       {tab === 'periods' && <PeriodsTab />}
       {tab === 'data' && <EmployeeDataTab />}

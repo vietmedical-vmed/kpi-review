@@ -20,6 +20,7 @@ import {
 import { loadPeriods } from '../lib/periods'
 import { loadPeople, userLabel } from '../lib/people'
 import { exportEvaluations } from '../lib/exportKpi'
+import { loadDirectory, orgOf } from '../lib/employees'
 import { deleteEvaluations } from '../lib/evaluations'
 import { Alert, Field, GradeBadge, StatusBadge, pct } from '../components/ui'
 import Spinner from '../components/Spinner'
@@ -37,6 +38,8 @@ export default function KpiList() {
   const [status, setStatus] = useState('') // '' | pending | approved
   const [role, setRole] = useState('') // '' | mine | approve
   const [search, setSearch] = useState('')
+  const [dir, setDir] = useState(new Map()) // danh mục nhân viên: Miền / Team / Vị trí
+  const [org, setOrg] = useState({ mien: '', team: '', vi_tri: '' })
   const [selected, setSelected] = useState(new Set())
   const [busy, setBusy] = useState('')
   const [message, setMessage] = useState('')
@@ -44,7 +47,8 @@ export default function KpiList() {
 
   useEffect(() => {
     ;(async () => {
-      const [ps, pp] = await Promise.all([loadPeriods(12), loadPeople()])
+      const [ps, pp, d] = await Promise.all([loadPeriods(12), loadPeople(), loadDirectory()])
+      setDir(d)
       setPeriods(ps)
       setPeople(pp)
     })()
@@ -98,9 +102,13 @@ export default function KpiList() {
       })
       const approverUn = ev.username ? managerOf.get(ev.username) : ev.manager_username
       const fin = hasResult(ev) ? finalScore(ev) : null
+      const o = orgOf(dir, ev)
       return {
         ev,
         perm,
+        mien: o?.mien || '',
+        team: o?.team || '',
+        vi_tri: o?.vi_tri || '',
         name: displayName(ev, people.userMap.get(ev.username)),
         approver: userLabel(people.userMap, approverUn) || '—',
         approverUn,
@@ -109,7 +117,7 @@ export default function KpiList() {
         grade: fin === null ? null : gradeOf(fin),
       }
     })
-  }, [rows, people, username, isAdmin, canUpload, managerOf])
+  }, [rows, people, username, isAdmin, canUpload, managerOf, dir])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -117,9 +125,18 @@ export default function KpiList() {
       (r) =>
         (!status || (status === 'approved') === isApproved(r.ev)) &&
         (!role || (role === 'mine' ? r.ev.imported_by === username : r.approverUn === username)) &&
+        (!org.mien || r.mien === org.mien) &&
+        (!org.team || r.team === org.team) &&
+        (!org.vi_tri || r.vi_tri === org.vi_tri) &&
         (!q || r.name.toLowerCase().includes(q) || r.approver.toLowerCase().includes(q))
     )
-  }, [enriched, status, role, search, username])
+  }, [enriched, status, role, search, username, org])
+
+  // Lựa chọn lọc theo danh mục nhân viên (chỉ hiện khi đã có dữ liệu)
+  const orgOptions = useMemo(() => {
+    const pick = (k) => [...new Set(enriched.map((r) => r[k]).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'vi'))
+    return { mien: pick('mien'), team: pick('team'), vi_tri: pick('vi_tri') }
+  }, [enriched])
 
   const counts = useMemo(() => {
     const pending = enriched.filter((r) => !isApproved(r.ev))
@@ -261,6 +278,23 @@ Mục tiêu và kết quả của các phiếu này bị xoá theo. Không khôi
             <option value="approve">Tôi là người duyệt</option>
           </select>
         </Field>
+        {[
+          ['mien', 'Miền'],
+          ['team', 'Team'],
+          ['vi_tri', 'Vị trí'],
+        ].map(
+          ([k, label]) =>
+            orgOptions[k].length > 0 && (
+              <Field key={k} label={label}>
+                <select value={org[k]} onChange={(e) => setOrg((o) => ({ ...o, [k]: e.target.value }))} className="input">
+                  <option value="">Tất cả</option>
+                  {orgOptions[k].map((x) => (
+                    <option key={x}>{x}</option>
+                  ))}
+                </select>
+              </Field>
+            )
+        )}
         <Field label="Tìm">
           <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Tên nhân viên / người duyệt" className="input w-56" />
         </Field>
@@ -336,6 +370,8 @@ Mục tiêu và kết quả của các phiếu này bị xoá theo. Không khôi
                     <td className="px-3 py-2">
                       <div className="font-medium text-slate-800">{r.name}</div>
                       <div className="text-xs text-slate-400">
+                        {[r.mien, r.team, r.vi_tri].filter(Boolean).join(' · ')}
+                        {(r.mien || r.team || r.vi_tri) && ' · '}
                         Nhập bởi {r.uploader}
                         {ev.imported_at ? ` · ${new Date(ev.imported_at).toLocaleDateString('vi-VN')}` : ''}
                       </div>

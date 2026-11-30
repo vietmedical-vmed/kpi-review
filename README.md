@@ -145,6 +145,16 @@ trùng người/kỳ, kỳ bị khoá, phiếu đã duyệt (chặn ghi đè). F
 
 ---
 
+## Danh mục nhân viên (Miền / Team / Vị trí)
+
+**Quản trị → Danh mục nhân viên**: tải file (điền sẵn tên người đã có phiếu) → điền cột
+`Họ và tên | Miền | Team | Vị trí | Người duyệt (N+1) | Trạng thái` → upload → xem trước → xác nhận.
+Khớp theo họ tên chuẩn hoá (bảng `kpi_employees`, khoá `employee_key`). Upload chỉ thêm/cập nhật người
+có trong file. Dùng để lọc/gom ở Phiếu KPI và Báo cáo; Người duyệt là mặc định khi nhập phiếu người đó;
+người "Nghỉ" không bị tính thiếu phiếu. Migration: `20261130000000_employee_directory.sql`.
+
+---
+
 ## Cấu trúc thư mục
 
 ```
