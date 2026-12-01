@@ -73,7 +73,10 @@ function useTooltip() {
 }
 
 export default function TeamInsights() {
-  const { username, isAdmin } = useAuth()
+  const auth = useAuth()
+  const { username } = auth
+  // Admin và người duyệt tất cả (QL Khối Ngoại khoa) xem được toàn công ty
+  const isAdmin = auth.isAdmin || auth.canReviewAll
   const navigate = useNavigate()
   const [bindTip, tipNode] = useTooltip()
 

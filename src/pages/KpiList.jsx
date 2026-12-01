@@ -26,7 +26,7 @@ import { Alert, Field, GradeBadge, StatusBadge, pct } from '../components/ui'
 import Spinner from '../components/Spinner'
 
 export default function KpiList() {
-  const { username, isAdmin, canUpload } = useAuth()
+  const { username, isAdmin, canUpload, canReviewAll } = useAuth()
   const navigate = useNavigate()
 
   const [periods, setPeriods] = useState([])
@@ -105,6 +105,7 @@ export default function KpiList() {
         username,
         isAdmin,
         canUpload,
+        canReviewAll,
         directManager: ev.username ? managerOf.get(ev.username) : null,
       })
       const approverUn = ev.username ? managerOf.get(ev.username) : ev.manager_username
@@ -124,7 +125,7 @@ export default function KpiList() {
         grade: fin === null ? null : gradeOf(fin),
       }
     })
-  }, [rows, people, username, isAdmin, canUpload, managerOf, dir])
+  }, [rows, people, username, isAdmin, canUpload, canReviewAll, managerOf, dir])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()

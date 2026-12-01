@@ -40,7 +40,7 @@ const coeff = (w, r) => round2(((Number(w) || 0) * (Number(r) || 0)) / 100)
 export default function EvaluationDetail() {
   const { id } = useParams()
   const navigate = useNavigate()
-  const { username, isAdmin, canUpload } = useAuth()
+  const { username, isAdmin, canUpload, canReviewAll } = useAuth()
 
   const [ev, setEv] = useState(null)
   const [people, setPeople] = useState(null)
@@ -88,10 +88,10 @@ export default function EvaluationDetail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id])
 
-  const perm = evalPermissions(ev, { username, isAdmin, canUpload, directManager })
+  const perm = evalPermissions(ev, { username, isAdmin, canUpload, canReviewAll, directManager })
   const approved = isApproved(ev)
   const canEdit = perm.edit && !approved // phiếu đã duyệt phải "Bỏ duyệt" mới sửa
-  const canChangeApprover = canEdit && !ev?.username && (isAdmin || perm.isUploader)
+  const canChangeApprover = canEdit && !ev?.username && (isAdmin || canReviewAll || perm.isUploader)
 
   const totals = useMemo(() => {
     const weight = round2(rows.reduce((s, r) => s + (Number(r.weight) || 0), 0))

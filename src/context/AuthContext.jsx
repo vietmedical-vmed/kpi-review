@@ -44,9 +44,11 @@ export function AuthProvider({ children }) {
 
     // Admin KPI: bật cờ trong kpi_profiles HOẶC là admin của DA (khớp kpi_is_admin() ở DB)
     const isAdmin = !!kp?.is_admin || userRow?.da_role === 'admin'
-    const isManager = isAdmin || (reportsCount || 0) > 0 || (noAccCount || 0) > 0
+    const isManager = isAdmin || !!kp?.can_review_all || (reportsCount || 0) > 0 || (noAccCount || 0) > 0
     // Quyền nhập KPI từ Excel: admin cấp cho một vài user (kpi_profiles.can_upload)
     const canUpload = isAdmin || !!kp?.can_upload
+    // Xem / sửa / duyệt mọi phiếu bất kể người duyệt (QL Khối Ngoại khoa) — khớp kpi_can_review_all()
+    const canReviewAll = isAdmin || !!kp?.can_review_all
     setProfile({
       username: uname,
       ho_va_ten: userRow?.ho_va_ten || uname,
@@ -57,6 +59,7 @@ export function AuthProvider({ children }) {
       is_admin: isAdmin,
       is_manager: isManager,
       can_upload: canUpload,
+      can_review_all: canReviewAll,
     })
   }
 
@@ -109,6 +112,7 @@ export function AuthProvider({ children }) {
     isAdmin: !!profile?.is_admin,
     isManager: !!profile?.is_manager,
     canUpload: !!profile?.can_upload,
+    canReviewAll: !!profile?.can_review_all,
     signIn,
     signOut,
     reloadProfile: () => loadProfile(username),

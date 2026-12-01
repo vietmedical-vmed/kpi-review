@@ -40,14 +40,15 @@ export const DEFAULT_APPROVER = 'manager_knk'
 
 /**
  * Quyền trên 1 phiếu (khớp RLS kpi_can_edit_eval ở DB):
- *  - approve: người duyệt (manager_username) hoặc admin; phiếu gắn TK cũ: QL trực tiếp
+ *  - approve: người duyệt (manager_username), admin hoặc người có quyền duyệt tất cả
+ *             (QL Khối Ngoại khoa); phiếu gắn TK cũ: QL trực tiếp
  *  - edit   : người duyệt / admin luôn sửa được; người nhập (imported_by) và chủ
  *             phiếu chỉ sửa khi chưa duyệt
  *  - remove : admin, hoặc người nhập / người duyệt khi chưa duyệt
  */
-export function evalPermissions(ev, { username, isAdmin, canUpload, directManager } = {}) {
+export function evalPermissions(ev, { username, isAdmin, canUpload, canReviewAll, directManager } = {}) {
   if (!ev) return { approve: false, edit: false, remove: false, isApprover: false, isUploader: false }
-  const isApprover = isAdmin || (ev.username ? directManager === username : ev.manager_username === username)
+  const isApprover = isAdmin || canReviewAll || (ev.username ? directManager === username : ev.manager_username === username)
   const isUploader = !!ev.imported_by && ev.imported_by === username && canUpload
   const isOwner = !!ev.username && ev.username === username
   const approved = isApproved(ev)

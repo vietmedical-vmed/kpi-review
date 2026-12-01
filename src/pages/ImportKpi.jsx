@@ -83,7 +83,7 @@ function nameFromFile(parsed) {
 }
 
 export default function ImportKpi() {
-  const { username, isAdmin, canUpload } = useAuth()
+  const { username, isAdmin, canUpload, canReviewAll } = useAuth()
   const fileRef = useRef(null)
   const filesRef = useRef(new Map()) // fileKey -> File
 
@@ -240,7 +240,7 @@ export default function ImportKpi() {
     }
     const ev = existingOf(it)
     if (ev) {
-      const perm = evalPermissions(ev, { username, isAdmin, canUpload })
+      const perm = evalPermissions(ev, { username, isAdmin, canUpload, canReviewAll })
       if (isApproved(ev) && !perm.approve)
         out.push('Phiếu kỳ này đã được duyệt — người duyệt cần "Bỏ duyệt" trước khi nhập lại.')
       else if (!perm.edit) out.push(`Phiếu kỳ này do ${ev.imported_by || 'người khác'} nhập — bạn không có quyền ghi đè.`)
@@ -274,7 +274,7 @@ export default function ImportKpi() {
     const key = normalizeName(name)
     const approverUn = approverOf(it, dir)
     let ev = pickExisting(await findCandidates(it.period, [key]), key, approverUn)
-    if (ev && isApproved(ev) && !evalPermissions(ev, { username, isAdmin, canUpload }).approve)
+    if (ev && isApproved(ev) && !evalPermissions(ev, { username, isAdmin, canUpload, canReviewAll }).approve)
       throw new Error('phiếu đã được duyệt')
     // File đã có KQ của N+1 = N+1 đã chấm/duyệt trước khi làm file tổng hợp -> Đã duyệt
     const status = statusAfterImport(p)
