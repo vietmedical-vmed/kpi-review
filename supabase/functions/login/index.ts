@@ -8,6 +8,7 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { create, getNumericDate } from 'https://deno.land/x/djwt@v3.0.2/mod.ts'
+import { ghiLanThu, layIp, LOI_KHOA } from './gioi_han.ts'
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -56,6 +57,9 @@ Deno.serve(async (req) => {
     { auth: { persistSession: false } }
   )
 
+  const lanThu = await ghiLanThu(supabase, username, layIp(req))
+  if (lanThu.khoa) return json({ error: LOI_KHOA }, 429)
+
   const { data: user } = await supabase
     .schema('shared').from('users')
     .select('*')
@@ -73,6 +77,7 @@ Deno.serve(async (req) => {
   const toHash = user.salt ? `${user.salt}:${password}` : password
   const computed = await sha256Hex(toHash)
   if (computed !== user.password_hash) return fail()
+  await lanThu.xoa()
 
   // ---- Cấp JWT tương thích Supabase (PostgREST verify HS256 bằng JWT secret) ----
   const secret = Deno.env.get('KPI_JWT_SECRET')
