@@ -1,9 +1,10 @@
 // Edge Function: đăng nhập KPI bằng tài khoản DÙNG CHUNG của DA project.
-// Xác thực mật khẩu theo đúng scheme SHA-256 của DA, rồi cấp JWT (HS256, ký bằng
-// JWT secret của project) có claim "username" để RLS nhận diện người dùng.
+// Xác thực mật khẩu theo đúng scheme SHA-256 của DA, rồi cấp JWT (ES256, ký bằng
+// khoá riêng của KPI) có claim "username" để RLS nhận diện người dùng.
 //
 // Deploy:  supabase functions deploy login --no-verify-jwt
-// Secrets: supabase secrets set KPI_JWT_SECRET=<JWT secret của project>
+// Secrets: KPI_SIGNING_JWK = khoá ES256 dạng JWK (có phần bí mật "d"), đã nhập vào
+//   Project Settings > JWT Keys và không ở trạng thái Revoked. Ai có khoá này tạo được token mọi quyền.
 //   (SUPABASE_URL và SUPABASE_SERVICE_ROLE_KEY được Supabase cấp tự động)
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
@@ -33,6 +34,20 @@ async function sha256Hex(input: string): Promise<string> {
 }
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+// Đọc khoá ký từ secret. kid phải trùng với khoá đã nhập trên Supabase thì PostgREST mới nhận token.
+async function docKhoaKy(): Promise<{ kid: string; key: CryptoKey }> {
+  const { kty, crv, x, y, d, kid } = JSON.parse(Deno.env.get('KPI_SIGNING_JWK') ?? '')
+  if (!kid) throw new Error('JWK thiếu kid')
+  const key = await crypto.subtle.importKey(
+    'jwk',
+    { kty, crv, x, y, d },
+    { name: 'ECDSA', namedCurve: 'P-256' },
+    false,
+    ['sign']
+  )
+  return { kid, key }
+}
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
@@ -79,20 +94,18 @@ Deno.serve(async (req) => {
   if (computed !== user.password_hash) return fail()
   await lanThu.xoa()
 
-  // ---- Cấp JWT tương thích Supabase (PostgREST verify HS256 bằng JWT secret) ----
-  const secret = Deno.env.get('KPI_JWT_SECRET')
-  if (!secret) return json({ error: 'Server thiếu KPI_JWT_SECRET' }, 500)
-
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign', 'verify']
-  )
+  // ---- Cấp JWT để PostgREST nhận: ký ES256, Supabase kiểm bằng khoá công khai cùng kid ----
+  let khoa
+  try {
+    khoa = await docKhoaKy()
+  } catch {
+    // Không ghi chi tiết lỗi: thông báo của JSON.parse có thể lộ một phần khoá
+    console.error('KPI_SIGNING_JWK thiếu hoặc sai định dạng')
+    return json({ error: 'Server thiếu khoá ký KPI_SIGNING_JWK' }, 500)
+  }
 
   const token = await create(
-    { alg: 'HS256', typ: 'JWT' },
+    { alg: 'ES256', typ: 'JWT', kid: khoa.kid },
     {
       role: 'authenticated',
       aud: 'authenticated',
@@ -101,7 +114,7 @@ Deno.serve(async (req) => {
       iat: getNumericDate(0),
       exp: getNumericDate(60 * 60 * 12), // 12 giờ
     },
-    key
+    khoa.key
   )
 
   return json({

@@ -32,7 +32,7 @@ Migration: `supabase/migrations/20261127000000_upload_review_flow.sql` (chạy t
 ```
 Login (username + password)
   → Edge Function `login`: xác thực password_hash + salt bằng SHA-256 (đúng scheme DA)
-  → cấp JWT (ký HS256 bằng JWT secret của project) có claim "username"
+  → cấp JWT (ký ES256 bằng khoá riêng của KPI) có claim "username"
   → App gắn JWT vào mọi request → RLS nhận diện người dùng qua "username"
 ```
 
@@ -65,8 +65,11 @@ Cần [Supabase CLI](https://supabase.com/docs/guides/cli). Trong thư mục d�
 supabase login
 supabase link --project-ref <project-ref>     # ref trong Project Settings > General
 
-# Đặt JWT secret của project cho hàm (Project Settings > API > JWT Secret)
-supabase secrets set KPI_JWT_SECRET="<JWT secret của project>"
+# Tạo khoá ký riêng cho KPI, lưu ngoài repo
+supabase gen signing-key --algorithm ES256
+# Nhập khoá đó vào Project Settings > JWT Keys (tạo standby key, rồi Rotate keys),
+# và đặt nguyên JSON của khoá làm secret KPI_SIGNING_JWK (Edge Functions > Secrets).
+# Ai có khoá này tạo được token mọi quyền: không commit, không gửi qua chat.
 
 # Deploy, TẮT verify_jwt vì người dùng chưa đăng nhập khi gọi hàm này
 supabase functions deploy login --no-verify-jwt
@@ -184,7 +187,7 @@ supabase/
 - **Băm mật khẩu:** Edge Function mirror đúng scheme DA — `salt` có thì hash
   `sha256(salt + ":" + password)`, không có thì `sha256(password)`. Cột `salt` giữ nguyên,
   không cần backfill.
-- **JWT:** ký bằng JWT secret của project để PostgREST tin tưởng; RLS đọc claim `username`.
+- **JWT:** ký ES256 bằng khoá riêng `KPI_SIGNING_JWK` đã nhập vào JWT Keys của project để PostgREST tin tưởng; RLS đọc claim `username`.
   Token hết hạn sau 12 giờ, hết hạn thì đăng nhập lại.
 - **RLS:** nhân viên chỉ thấy phiếu của mình; quản lý thấy phiếu của người mình quản lý
   trực tiếp; admin thấy tất cả. Không dùng `service_role` ở frontend.
