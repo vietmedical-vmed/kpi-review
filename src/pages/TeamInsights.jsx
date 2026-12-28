@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
+import { docMucTieu } from '../lib/objectives'
 import { useAuth } from '../context/AuthContext'
 import {
   formatPeriod,
@@ -21,6 +22,7 @@ import {
 } from '../lib/constants'
 import { buildTeamSummary, downloadBlob } from '../lib/excel'
 import Spinner from '../components/Spinner'
+import { Alert } from '../components/ui'
 import { loadPeriods } from '../lib/periods'
 import { loadDirectory } from '../lib/employees'
 
@@ -99,6 +101,7 @@ export default function TeamInsights() {
   const [groupBy, setGroupBy] = useState('manager')
   const [sort, setSort] = useState({ key: 'final', dir: 'desc' })
   const [exporting, setExporting] = useState(false)
+  const [loiMucTieu, setLoiMucTieu] = useState('')
 
   // ---------- tải danh mục người + kỳ
   useEffect(() => {
@@ -179,14 +182,12 @@ export default function TeamInsights() {
       all.push(...(naData || []))
       setEvals(all)
       const ids = all.filter((e) => e.period === period).map((e) => e.id)
-      const objs = []
-      for (let i = 0; i < ids.length; i += 150) {
-        const { data } = await supabase
-          .from('objectives')
-          .select('*')
-          .in('evaluation_id', ids.slice(i, i + 150))
-          .order('position')
-        objs.push(...(data || []))
+      let objs = []
+      try {
+        objs = await docMucTieu(ids)
+        setLoiMucTieu('')
+      } catch (e) {
+        setLoiMucTieu('Không tải được mục tiêu của kỳ này: ' + (e.message || e))
       }
       setObjectives(objs)
       setLoading(false)
@@ -445,6 +446,8 @@ export default function TeamInsights() {
           {exporting ? 'Đang xuất...' : '⬇ Xuất Excel tổng hợp'}
         </button>
       </div>
+
+      <Alert>{loiMucTieu}</Alert>
 
       {/* Bộ lọc — 1 hàng phía trên toàn bộ biểu đồ */}
       <div className="mb-5 flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-3">

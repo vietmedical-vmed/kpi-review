@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
+import { docMucTieu } from '../lib/objectives'
 import { useAuth } from '../context/AuthContext'
 import {
   displayName,
@@ -71,15 +72,14 @@ export default function KpiList() {
     const { data, error: err } = await q
     if (err) setError('Không tải được danh sách: ' + err.message)
     const list = data || []
-    // Tổng trọng số mỗi phiếu = cộng trọng số các mục tiêu (chia lô để URL không quá dài)
+    // Tổng trọng số mỗi phiếu = cộng trọng số các mục tiêu
     const w = new Map()
-    const ids = list.map((e) => e.id)
-    for (let i = 0; i < ids.length; i += 150) {
-      const { data: objs } = await supabase
-        .from('objectives')
-        .select('evaluation_id, weight')
-        .in('evaluation_id', ids.slice(i, i + 150))
-      for (const o of objs || []) w.set(o.evaluation_id, (w.get(o.evaluation_id) || 0) + (Number(o.weight) || 0))
+    try {
+      for (const o of await docMucTieu(list.map((e) => e.id), 'evaluation_id, weight'))
+        w.set(o.evaluation_id, (w.get(o.evaluation_id) || 0) + (Number(o.weight) || 0))
+      setError((cu) => (cu.startsWith('Không tải được trọng số') ? '' : cu))
+    } catch (e) {
+      setError('Không tải được trọng số mục tiêu: ' + (e.message || e))
     }
     setWeights(w)
     setRows(list)

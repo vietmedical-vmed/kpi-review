@@ -5,23 +5,16 @@
 //  • Phiếu không có file gốc (nhập trước khi có tính năng lưu file, hoặc file gốc
 //    không ghi được) -> tạo file theo mẫu chuẩn "Đăng kí & đánh giá KPI tháng".
 import { supabase } from './supabase'
+import { docMucTieu } from './objectives'
 import { buildStandardWorkbook, downloadBlob, fillOriginalWorkbook, standardFileName } from './excel'
 
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 
 async function loadObjectives(ids) {
   const out = new Map()
-  for (let i = 0; i < ids.length; i += 150) {
-    const { data, error } = await supabase
-      .from('objectives')
-      .select('*')
-      .in('evaluation_id', ids.slice(i, i + 150))
-      .order('position')
-    if (error) throw error
-    for (const o of data || []) {
-      if (!out.has(o.evaluation_id)) out.set(o.evaluation_id, [])
-      out.get(o.evaluation_id).push(o)
-    }
+  for (const o of await docMucTieu(ids)) {
+    if (!out.has(o.evaluation_id)) out.set(o.evaluation_id, [])
+    out.get(o.evaluation_id).push(o)
   }
   return out
 }
