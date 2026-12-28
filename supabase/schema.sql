@@ -14,10 +14,13 @@
 -- ---------- 0a. SCHEMA RIÊNG CHO APP ----------
 create schema if not exists app_kpi;
 grant usage on schema app_kpi to anon, authenticated, service_role;
+-- anon (chưa đăng nhập) không được quyền mặc định nào; revoke để gỡ quyền đã cấp ở lần chạy cũ.
+alter default privileges in schema app_kpi revoke all on tables from anon;
+alter default privileges in schema app_kpi revoke all on sequences from anon;
 alter default privileges in schema app_kpi
-  grant select, insert, update, delete on tables to anon, authenticated, service_role;
+  grant select, insert, update, delete on tables to authenticated, service_role;
 alter default privileges in schema app_kpi
-  grant usage, select on sequences to anon, authenticated, service_role;
+  grant usage, select on sequences to authenticated, service_role;
 
 -- ---------- 0b. ĐẢM BẢO users.username là UNIQUE/PK (bảng dùng chung) ----------
 -- (Cần thiết để các bảng KPI tạo khoá ngoại trỏ tới username)
@@ -115,7 +118,10 @@ create or replace view app_kpi.kpi_users as
   select username, ho_va_ten, role as da_role, mien, bu
   from shared.users;
 
-grant select on app_kpi.kpi_users to authenticated, anon;
+-- Thu hết rồi chỉ cấp SELECT cho người đã đăng nhập. Bắt buộc có revoke: quyền mặc định của schema
+-- cấp cả insert/update/delete, mà view này ghi thẳng được vào shared.users (kể cả cột role).
+revoke all on app_kpi.kpi_users from public, anon, authenticated;
+grant select on app_kpi.kpi_users to authenticated;
 
 -- =============================================================
 --  HÀM HỖ TRỢ — nhận diện người dùng qua claim "username" trong JWT
