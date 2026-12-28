@@ -273,7 +273,7 @@ export default function ImportKpi() {
     const name = it.employeeName.trim()
     const key = normalizeName(name)
     const approverUn = approverOf(it, dir)
-    let ev = pickExisting(await findCandidates(it.period, [key]), key, approverUn)
+    const ev = pickExisting(await findCandidates(it.period, [key]), key, approverUn)
     if (ev && isApproved(ev) && !evalPermissions(ev, { username, isAdmin, canUpload, canReviewAll }).approve)
       throw new Error('phiếu đã được duyệt')
     // File đã có KQ của N+1 = N+1 đã chấm/duyệt trước khi làm file tổng hợp -> Đã duyệt
@@ -281,31 +281,9 @@ export default function ImportKpi() {
 
     const fileId = await storeFile(it.fileKey, fileCache)
     const now = new Date().toISOString()
-    let created = false
-    if (!ev) {
-      const { data, error } = await supabase
-        .from('evaluations')
-        .insert({
-          username: null,
-          employee_name: name,
-          employee_key: key,
-          manager_username: approverUn,
-          period: it.period,
-          status: 'submitted',
-          imported_by: username,
-        })
-        .select()
-        .single()
-      if (error) throw new Error('không tạo được phiếu: ' + error.message)
-      ev = data
-      created = true
-    } else if (ev.source_file_id) oldFiles.add(ev.source_file_id)
+    if (ev?.source_file_id) oldFiles.add(ev.source_file_id)
 
-    const { error: delErr } = await supabase.from('objectives').delete().eq('evaluation_id', ev.id)
-    if (delErr) throw new Error('không xoá được mục tiêu cũ: ' + delErr.message)
-    const rows = p.objectives.map((o, i) => ({
-      evaluation_id: ev.id,
-      position: i + 1,
+    const muc = p.objectives.map((o) => ({
       category: o.category,
       name: o.name,
       target: o.target,
@@ -315,33 +293,33 @@ export default function ImportKpi() {
       self_result: o.self_result ?? 0,
       manager_result: o.manager_result,
     }))
-    const { error: insErr } = await supabase.from('objectives').insert(rows)
-    if (insErr) throw new Error('không ghi được mục tiêu: ' + insErr.message)
-
-    const { error: upErr } = await supabase
-      .from('evaluations')
-      .update({
-        username: null, // phiếu cũ gắn tài khoản chuyển sang luồng không gắn TK
+    // Tạo phiếu (nếu chưa có), thay mục tiêu và cập nhật phiếu trong 1 giao dịch:
+    // lỗi hay mất mạng giữa chừng thì phiếu cũ còn nguyên.
+    const { error } = await supabase.rpc('nhap_phieu', {
+      p_id: ev?.id ?? null,
+      p_phieu: {
         employee_name: name,
         employee_key: key,
         manager_username: approverUn,
+        period: it.period,
         status,
         self_total: p.totals.self,
         manager_total: p.totals.manager,
         registration_comment: p.registrationComment || null,
-        manager_comment: p.managerComment || ev.manager_comment || null,
+        manager_comment: p.managerComment || ev?.manager_comment || null,
         source_file: p.sheetName ? `${p.fileName} [${p.sheetName}]` : p.fileName,
         source_file_id: fileId,
         source_sheet: p.sheetName || null,
         imported_at: now,
         imported_by: username,
-        submitted_at: ev.submitted_at || now,
-        reviewed_at: status === 'approved' ? ev.reviewed_at || now : ev.reviewed_at,
-        approved_at: status === 'approved' ? ev.approved_at || now : null,
-      })
-      .eq('id', ev.id)
-    if (upErr) throw new Error('không cập nhật được phiếu: ' + upErr.message)
-    return { created, rows: rows.length }
+        submitted_at: ev?.submitted_at || now,
+        reviewed_at: status === 'approved' ? ev?.reviewed_at || now : ev?.reviewed_at || null,
+        approved_at: status === 'approved' ? ev?.approved_at || now : null,
+      },
+      p_muc_tieu: muc,
+    })
+    if (error) throw new Error('không ghi được phiếu: ' + error.message)
+    return { created: !ev, rows: muc.length }
   }
 
   async function handleApply() {
