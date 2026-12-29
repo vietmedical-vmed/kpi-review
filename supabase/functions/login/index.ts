@@ -1,5 +1,5 @@
 // Edge Function: đăng nhập KPI bằng tài khoản DÙNG CHUNG của DA project.
-// Xác thực mật khẩu theo đúng scheme SHA-256 của DA, rồi cấp JWT (ES256, ký bằng
+// Kiểm mật khẩu qua shared.kiem_tra_mat_khau (không đọc hash), rồi cấp JWT (ES256, ký bằng
 // khoá riêng của KPI) có claim "username" để RLS nhận diện người dùng.
 //
 // Deploy:  supabase functions deploy login --no-verify-jwt
@@ -22,15 +22,6 @@ function json(body: unknown, status = 200) {
     status,
     headers: { ...cors, 'Content-Type': 'application/json' },
   })
-}
-
-// sha256 → chuỗi hex thường (khớp sha256Hex của DA)
-async function sha256Hex(input: string): Promise<string> {
-  const data = new TextEncoder().encode(input)
-  const digest = await crypto.subtle.digest('SHA-256', data)
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('')
 }
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -77,7 +68,7 @@ Deno.serve(async (req) => {
 
   const { data: user } = await supabase
     .schema('shared').from('users')
-    .select('*')
+    .select('username, ho_va_ten, role, mien, bu, active')
     .eq('username', username)
     .maybeSingle()
 
@@ -86,12 +77,16 @@ Deno.serve(async (req) => {
     return json({ error: 'Tài khoản hoặc mật khẩu không đúng' }, 401)
   }
 
-  if (!user || !user.password_hash || user.active === false) return fail()
+  if (!user || user.active === false) return fail()
 
-  // Khớp đúng logic DA: salt ? sha256(salt + ":" + pw) : sha256(pw)
-  const toHash = user.salt ? `${user.salt}:${password}` : password
-  const computed = await sha256Hex(toHash)
-  if (computed !== user.password_hash) return fail()
+  const { data: dung, error: loiKiem } = await supabase.schema('shared')
+    .rpc('kiem_tra_mat_khau', { p_username: user.username, p_mat_khau: String(password) })
+  if (loiKiem) {
+    console.error('kiem_tra_mat_khau:', loiKiem.message)
+    await lanThu.xoa() // lỗi máy chủ, không tính là gõ sai
+    return json({ error: 'Không kiểm tra được mật khẩu, thử lại sau' }, 500)
+  }
+  if (dung !== true) return fail()
   await lanThu.xoa()
 
   // ---- Cấp JWT để PostgREST nhận: ký ES256, Supabase kiểm bằng khoá công khai cùng kid ----

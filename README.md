@@ -31,7 +31,7 @@ Migration: `supabase/migrations/20261127000000_upload_review_flow.sql` (chạy t
 
 ```
 Login (username + password)
-  → Edge Function `login`: xác thực password_hash + salt bằng SHA-256 (đúng scheme DA)
+  → Edge Function `login`: kiểm mật khẩu bằng hàm shared.kiem_tra_mat_khau
   → cấp JWT (ký ES256 bằng khoá riêng của KPI) có claim "username"
   → App gắn JWT vào mọi request → RLS nhận diện người dùng qua "username"
 ```
@@ -184,9 +184,7 @@ supabase/
 
 - **Dùng chung `users`:** App KPI chỉ đọc `users` để xác thực và hiển thị tên. Việc quản lý
   tài khoản/mật khẩu vẫn hoàn toàn thuộc DA.
-- **Băm mật khẩu:** Edge Function mirror đúng scheme DA — `salt` có thì hash
-  `sha256(salt + ":" + password)`, không có thì `sha256(password)`. Cột `salt` giữ nguyên,
-  không cần backfill.
+- **Mật khẩu:** Edge Function gọi `shared.kiem_tra_mat_khau`, không tự băm và không đọc hash.
 - **JWT:** ký ES256 bằng khoá riêng `KPI_SIGNING_JWK` đã nhập vào JWT Keys của project để PostgREST tin tưởng; RLS đọc claim `username`.
   Token hết hạn sau 12 giờ, hết hạn thì đăng nhập lại.
 - **RLS:** nhân viên chỉ thấy phiếu của mình; quản lý thấy phiếu của người mình quản lý
