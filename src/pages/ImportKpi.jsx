@@ -9,6 +9,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
+import { docHet } from '../lib/docHet'
 import { useAuth } from '../context/AuthContext'
 import { DEFAULT_APPROVER, formatPeriod, gradeOf, normalizeName, isApproved, evalPermissions } from '../lib/constants'
 import {
@@ -104,13 +105,19 @@ export default function ImportKpi() {
   const [mode, setMode] = useState('file') // file | manual
 
   async function loadKnown() {
-    const { data } = await supabase
-      .from('evaluations')
-      .select('employee_key, employee_name, period')
-      .not('employee_name', 'is', null)
-      .order('period', { ascending: false })
+    const data = await docHet(() =>
+      supabase
+        .from('evaluations')
+        .select('employee_key, employee_name, period')
+        .not('employee_name', 'is', null)
+        .order('period', { ascending: false })
+        .order('id')
+    ).catch((e) => {
+      setError('Không tải được tên nhân viên đã có phiếu: ' + (e.message || e))
+      return []
+    })
     const m = new Map()
-    for (const e of data || []) {
+    for (const e of data) {
       const k = rowKey(e)
       if (k && !m.has(k)) m.set(k, { name: e.employee_name, period: e.period })
     }

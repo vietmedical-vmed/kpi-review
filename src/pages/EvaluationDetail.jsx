@@ -62,11 +62,16 @@ export default function EvaluationDetail() {
       setLoading(false)
       return
     }
-    const [{ data: objs }, pp, { data: kp }] = await Promise.all([
+    const [{ data: objs, error: objErr }, pp, { data: kp, error: kpErr }] = await Promise.all([
       supabase.from('objectives').select('*').eq('evaluation_id', id).order('position'),
       people ? Promise.resolve(people) : loadPeople(),
       supabase.from('kpi_profiles').select('manager_username').eq('username', data.username || '__none__').maybeSingle(),
     ])
+    if (objErr || kpErr) {
+      setError('Không tải được phiếu: ' + (objErr || kpErr).message)
+      setLoading(false)
+      return
+    }
     setEv(data)
     setPeople(pp)
     setDirectManager(kp?.manager_username || null)
@@ -131,34 +136,17 @@ export default function EvaluationDetail() {
   }
 
   async function persist(extra = {}) {
-    if (removed.length) {
-      const { error: e } = await supabase.from('objectives').delete().in('id', removed)
-      if (e) throw e
-    }
-    const inserts = []
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i]
-      const payload = {
-        position: i + 1,
-        category: r.category || 'Khác',
-        name: r.name,
-        target: r.target,
-        measure_method: r.measure_method,
-        weight: num(r.weight) ?? 0,
-        reference_doc: r.reference_doc,
-        self_result: num(r.self_result) ?? 0,
-        manager_result: num(r.manager_result),
-      }
-      if (r._new) inserts.push({ ...payload, evaluation_id: id })
-      else {
-        const { error: e } = await supabase.from('objectives').update(payload).eq('id', r.id)
-        if (e) throw e
-      }
-    }
-    if (inserts.length) {
-      const { error: e } = await supabase.from('objectives').insert(inserts)
-      if (e) throw e
-    }
+    const mucTieu = rows.map((r) => ({
+      id: r._new ? null : r.id,
+      category: r.category || 'Khác',
+      name: r.name,
+      target: r.target,
+      measure_method: r.measure_method,
+      weight: num(r.weight) ?? 0,
+      reference_doc: r.reference_doc,
+      self_result: num(r.self_result) ?? 0,
+      manager_result: num(r.manager_result),
+    }))
     const upd = {
       self_total: totals.self,
       manager_total: totals.manager,
@@ -172,7 +160,15 @@ export default function EvaluationDetail() {
       upd.employee_key = normalizeName(name)
       if (canChangeApprover && form.manager_username) upd.manager_username = form.manager_username
     }
-    const { error: e } = await supabase.from('evaluations').update(upd).eq('id', id)
+    // Mục tiêu và phiếu ghi trong 1 giao dịch: lỗi giữa chừng thì phiếu còn nguyên.
+    // Phiếu đã đổi từ lúc mở (updated_at khác) thì database từ chối.
+    const { error: e } = await supabase.rpc('luu_phieu', {
+      p_id: id,
+      p_mo_luc: ev.updated_at,
+      p_phieu: upd,
+      p_muc_tieu: mucTieu,
+      p_xoa: removed,
+    })
     if (e) throw e
   }
 

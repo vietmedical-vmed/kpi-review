@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { supabase } from '../lib/supabase'
+import { docHet } from '../lib/docHet'
 import { displayName, formatPeriod, normalizeName } from '../lib/constants'
 import { loadPeriods } from '../lib/periods'
 import { loadPeople, userLabel } from '../lib/people'
@@ -656,15 +657,20 @@ function EmployeeDataTab() {
 
   async function load() {
     setLoading(true)
-    const [{ data, error: err }, pp] = await Promise.all([
-      supabase
-        .from('evaluations')
-        .select('id, username, employee_name, employee_key, manager_username, period, status, source_file_id')
-        .order('period', { ascending: false }),
+    const [data, pp] = await Promise.all([
+      docHet(() =>
+        supabase
+          .from('evaluations')
+          .select('id, username, employee_name, employee_key, manager_username, period, status, source_file_id')
+          .order('period', { ascending: false })
+          .order('id')
+      ).catch((e) => {
+        setError('Không tải được dữ liệu: ' + (e.message || e))
+        return []
+      }),
       people ? Promise.resolve(people) : loadPeople(),
     ])
-    if (err) setError('Không tải được dữ liệu: ' + err.message)
-    setRows(data || [])
+    setRows(data)
     setPeople(pp)
     setLoading(false)
   }

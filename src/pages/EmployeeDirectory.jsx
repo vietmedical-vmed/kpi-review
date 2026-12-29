@@ -2,6 +2,7 @@
 // Tải file (điền sẵn người đã có) → sửa trên Excel → upload → xem trước → xác nhận.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
+import { docHet } from '../lib/docHet'
 import { normalizeName } from '../lib/constants'
 import { downloadBlob } from '../lib/excel'
 import { editDistance, loadPeople, userLabel } from '../lib/people'
@@ -38,23 +39,29 @@ export default function EmployeeDirectory() {
 
   async function load() {
     setLoading(true)
-    const [d, pp, { data: evs }] = await Promise.all([
+    const [d, pp, evs] = await Promise.all([
       loadDirectory(),
       loadPeople(),
-      supabase
-        .from('evaluations')
-        .select('id, employee_key, employee_name, period, manager_username, status, username')
-        .order('period', { ascending: false }),
+      docHet(() =>
+        supabase
+          .from('evaluations')
+          .select('id, employee_key, employee_name, period, manager_username, status, username')
+          .order('period', { ascending: false })
+          .order('id')
+      ).catch((e) => {
+        setError('Không tải được danh sách phiếu: ' + (e.message || e))
+        return []
+      }),
     ])
     const m = new Map()
-    for (const e of evs || []) {
+    for (const e of evs) {
       const k = e.employee_key || normalizeName(e.employee_name)
       if (k && !m.has(k)) m.set(k, e.employee_name)
     }
     setDir(d)
     setPeople(pp)
     setEvNames(m)
-    setEvRows(evs || [])
+    setEvRows(evs)
     setLoading(false)
   }
 

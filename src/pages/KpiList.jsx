@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
+import { docHet } from '../lib/docHet'
 import { docMucTieu } from '../lib/objectives'
 import { useAuth } from '../context/AuthContext'
 import {
@@ -63,15 +64,21 @@ export default function KpiList() {
 
   async function load() {
     setLoading(true)
-    let q = supabase
-      .from('evaluations')
-      .select('*')
-      .order('period', { ascending: false })
-      .order('employee_name')
-    if (period) q = q.eq('period', period)
-    const { data, error: err } = await q
-    if (err) setError('Không tải được danh sách: ' + err.message)
-    const list = data || []
+    let list = []
+    try {
+      list = await docHet(() => {
+        const q = supabase
+          .from('evaluations')
+          .select('*')
+          .order('period', { ascending: false })
+          .order('employee_name')
+          .order('id')
+        return period ? q.eq('period', period) : q
+      })
+      setError((cu) => (cu.startsWith('Không tải được danh sách') ? '' : cu))
+    } catch (e) {
+      setError('Không tải được danh sách: ' + (e.message || e))
+    }
     // Tổng trọng số mỗi phiếu = cộng trọng số các mục tiêu
     const w = new Map()
     try {

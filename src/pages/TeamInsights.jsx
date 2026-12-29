@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
+import { docHet } from '../lib/docHet'
 import { docMucTieu } from '../lib/objectives'
 import { useAuth } from '../context/AuthContext'
 import {
@@ -157,35 +158,31 @@ export default function TeamInsights() {
       setLoading(true)
       const from = shiftPeriod(period, -(TREND_MONTHS - 1))
       const all = []
-      // chia lô để URL không quá dài
-      for (let i = 0; i < scopeNames.length; i += 150) {
-        const { data } = await supabase
-          .from('evaluations')
-          .select('*')
-          .in('username', scopeNames.slice(i, i + 150))
-          .gte('period', from)
-          .lte('period', period)
-        all.push(...(data || []))
+      let loi = ''
+      const theoKy = (q) => q.gte('period', from).lte('period', period).order('id')
+      try {
+        // chia lô để URL không quá dài
+        for (let i = 0; i < scopeNames.length; i += 150) {
+          const lo = scopeNames.slice(i, i + 150)
+          all.push(...(await docHet(() => theoKy(supabase.from('evaluations').select('*').in('username', lo)))))
+        }
+        // Nhân viên KHÔNG có tài khoản: theo N+1 phụ trách (manager_username)
+        const mgrs = isAdmin && scope === 'tree' ? null : scope === 'direct' ? [username] : [username, ...scopeNames]
+        all.push(
+          ...(await docHet(() => {
+            const na = supabase.from('evaluations').select('*').is('username', null)
+            return theoKy(mgrs ? na.in('manager_username', mgrs.slice(0, 300)) : na)
+          }))
+        )
+      } catch (e) {
+        loi = 'Không tải được phiếu, số liệu dưới đây bị thiếu: ' + (e.message || e)
       }
-      // Nhân viên KHÔNG có tài khoản: theo N+1 phụ trách (manager_username)
-      let na = supabase
-        .from('evaluations')
-        .select('*')
-        .is('username', null)
-        .gte('period', from)
-        .lte('period', period)
-      if (!(isAdmin && scope === 'tree')) {
-        const mgrs = scope === 'direct' ? [username] : [username, ...scopeNames]
-        na = na.in('manager_username', mgrs.slice(0, 300))
-      }
-      const { data: naData } = await na
-      all.push(...(naData || []))
       setEvals(all)
       const ids = all.filter((e) => e.period === period).map((e) => e.id)
       let objs = []
       try {
         objs = await docMucTieu(ids)
-        setLoiMucTieu('')
+        setLoiMucTieu(loi)
       } catch (e) {
         setLoiMucTieu('Không tải được mục tiêu của kỳ này: ' + (e.message || e))
       }
