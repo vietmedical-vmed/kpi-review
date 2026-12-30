@@ -66,11 +66,16 @@ Deno.serve(async (req) => {
   const lanThu = await ghiLanThu(supabase, username, layIp(req))
   if (lanThu.khoa) return json({ error: LOI_KHOA }, 429)
 
-  const { data: user } = await supabase
+  const { data: user, error: loiDoc } = await supabase
     .schema('shared').from('users')
     .select('username, ho_va_ten, role, mien, bu, active')
     .eq('username', username)
     .maybeSingle()
+  if (loiDoc) {
+    console.error('users:', loiDoc.message)
+    await lanThu.xoa() // lỗi máy chủ, không tính là gõ sai
+    return json({ error: 'Không kiểm tra được mật khẩu, thử lại sau' }, 500)
+  }
 
   const fail = async () => {
     await delay(400) // chống dò mật khẩu (giống DA)
