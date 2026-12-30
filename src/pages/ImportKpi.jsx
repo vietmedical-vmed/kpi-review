@@ -154,9 +154,14 @@ export default function ImportKpi() {
       for (const f of files) {
         const fileKey = `f${++seq}`
         filesRef.current.set(fileKey, f)
-        const { entries, skipped } = await parseWorkbookFile(f)
+        const { entries, skipped, templates } = await parseWorkbookFile(f)
         if (skipped.length)
           nn.push(`${f.name}: bỏ qua ${skipped.length} sheet không có bảng mục tiêu — ${skipped.join(', ')}`)
+        if (templates.length)
+          nn.push(
+            `${f.name}: bỏ qua ${templates.length} sheet mẫu — ${templates.join(', ')}. ` +
+              'Nếu đây là phiếu của 1 người, đổi tên sheet thành họ tên rồi chọn lại file.'
+          )
         for (const parsed of entries) {
           const who = nameFromFile(parsed)
           added.push({

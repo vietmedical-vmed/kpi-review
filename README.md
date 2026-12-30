@@ -140,6 +140,7 @@ Trang **1. Nhập KPI** nhận 2 dạng file (chọn được nhiều file, kéo
 - **Mẫu chuẩn** "Đăng kí & đánh giá KPI tháng": 2 sheet Đăng ký đầu tháng / Đánh giá cuối tháng, 1 người/file.
 - **File cả đội**: mỗi sheet là 1 nhân viên, **tên sheet là họ tên** (có thể kèm tiền tố `KPI 11 - `).
   Không chặn file: tên sai chính tả thì sửa ở bảng xem trước; sheet không có bảng mục tiêu bị bỏ qua (có báo).
+  Sheet mẫu "Đăng ký đầu tháng…" / "Đánh giá cuối tháng…" còn sót trong file cả đội (kể cả bị ẩn) cũng bị bỏ qua (có báo).
 
 Tên nhân viên: file cả đội lấy tên sheet; file 1 người lấy ô NHÂN VIÊN > tên file; sửa tay được, có gợi ý tên đã có
 trong hệ thống khi gõ gần giống. Kiểm tra trước khi nhập: tổng trọng số = 100%, số trong 0–100%,

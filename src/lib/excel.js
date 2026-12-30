@@ -114,10 +114,14 @@ export function parseFileName(fileName) {
 }
 
 // ================================================================ SHEET
+const sheetNameHas = (ws, key) => normalizeName(ws.name).includes(normalizeName(key))
+
 function findSheet(wb, key) {
-  const want = normalizeName(key)
-  return wb.worksheets.find((ws) => normalizeName(ws.name).includes(want)) || null
+  return wb.worksheets.find((ws) => sheetNameHas(ws, key)) || null
 }
+
+// Sheet mang tên của mẫu chuẩn, kể cả có hậu tố (vd "Đăng ký đầu tháng-Hợp đồng")
+const isTemplateSheet = (ws) => sheetNameHas(ws, SHEET_REG) || sheetNameHas(ws, SHEET_EVAL)
 
 // Map tiêu đề -> trường. Thứ tự quan trọng: "n+1" phải kiểm tra trước "n".
 function headerField(text) {
@@ -271,9 +275,11 @@ const READ_FAIL = 'Không đọc được file. Hãy lưu lại dưới dạng .
  *  1. Mẫu chuẩn: sheet "Đăng ký đầu tháng" + "Đánh giá cuối tháng", 1 file = 1 người.
  *  2. File cả đội: MỖI SHEET LÀ 1 NGƯỜI, tên sheet là họ tên (có thể kèm tiền tố
  *     "KPI 11 -"), cột giống sheet Đánh giá. Sheet không có bảng mục tiêu bị bỏ qua
- *     và trả về trong skipped.
+ *     và trả về trong skipped. Sheet mẫu chuẩn còn sót trong file (thường bị ẩn) cũng
+ *     bị bỏ qua và trả về trong templates.
+ * File có sheet mẫu chuẩn VÀ sheet khác có bảng mục tiêu được đọc theo dạng 2.
  *
- * Trả { entries, skipped }. Mỗi entry là { fileName, fatal } nếu không đọc được,
+ * Trả { entries, skipped, templates }. Mỗi entry là { fileName, fatal } nếu không đọc được,
  * hoặc { fileName, sheetName, personName, identity, period, source, objectives,
  *   registrationComment, managerComment, hasSelfResults, hasManagerResults,
  *   errors, warnings, totals }.
@@ -284,17 +290,23 @@ export async function parseWorkbookFile(file) {
   try {
     await wb.xlsx.load(await file.arrayBuffer())
   } catch {
-    return { entries: [{ fileName: file.name, fatal: READ_FAIL }], skipped: [] }
+    return { entries: [{ fileName: file.name, fatal: READ_FAIL }], skipped: [], templates: [] }
   }
 
   const { personName, period: fnPeriod } = parseFileName(file.name)
   const filePeriod = fnPeriod || parsePeriodText(file.name) // "KPI_thang_11_2026_..." -> 2026-11
 
-  // 1. Mẫu chuẩn
+  // 1. Mẫu chuẩn: chỉ khi ngoài sheet mẫu không còn sheet nào có bảng mục tiêu. File cả đội
+  //    có thể còn sót sheet mẫu; đọc theo mẫu chuẩn thì mất phiếu của cả đội.
   const regWs = findSheet(wb, SHEET_REG)
   const evWs = findSheet(wb, SHEET_EVAL)
-  if (regWs || evWs) {
-    return { entries: [parseStandardSheets(file.name, personName, filePeriod, regWs, evWs)], skipped: [] }
+  const hasPersonSheet = wb.worksheets.some((ws) => !isTemplateSheet(ws) && findHeader(ws))
+  if ((regWs || evWs) && !hasPersonSheet) {
+    return {
+      entries: [parseStandardSheets(file.name, personName, filePeriod, regWs, evWs)],
+      skipped: [],
+      templates: [],
+    }
   }
 
   // 2. File cả đội: MỖI SHEET LÀ 1 NHÂN VIÊN, tên sheet là họ tên (bỏ tiền tố "KPI 11 -").
@@ -302,8 +314,13 @@ export async function parseWorkbookFile(file) {
   //    Sheet không có bảng mục tiêu (không nhập được) -> bỏ qua, báo trong skipped.
   const entries = []
   const skipped = []
+  const templates = []
   for (const ws of wb.worksheets) {
     const sheetName = ws.name.trim()
+    if (isTemplateSheet(ws)) {
+      templates.push(sheetName)
+      continue
+    }
     const sh = readSheet(ws)
     if (!sh.headerFound) {
       skipped.push(sheetName)
@@ -333,7 +350,7 @@ export async function parseWorkbookFile(file) {
         `bảng mục tiêu (dòng tiêu đề STT / TÊN MỤC TIÊU).`,
     })
   }
-  return { entries, skipped }
+  return { entries, skipped, templates }
 }
 
 function parseStandardSheets(fileName, personName, filePeriod, regWs, evWs) {
