@@ -2,6 +2,7 @@
 // RLS chỉ trả phiếu người dùng được xem (mình nhập, mình duyệt, cấp dưới, admin: tất cả).
 //  • Người nhập: theo dõi trạng thái, mở phiếu để sửa khi còn Chờ duyệt.
 //  • Người duyệt / admin: mở phiếu để điều chỉnh rồi duyệt, hoặc duyệt nhiều phiếu.
+//  • Chế độ duyệt (/duyet): duyệt đăng ký từng người theo danh sách đang lọc.
 //  • Xuất Excel theo dữ liệu mới nhất, đúng biểu mẫu file đã upload.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
@@ -17,14 +18,18 @@ import {
   gradeOf,
   hasResult,
   isApproved,
+  isRegApproved,
+  isWaiting,
   round2,
+  STAGE_LABELS,
+  stageOf,
 } from '../lib/constants'
 import { loadPeriods } from '../lib/periods'
 import { loadPeople, userLabel } from '../lib/people'
 import { exportEvaluations } from '../lib/exportKpi'
 import { loadDirectory, orgOf } from '../lib/employees'
 import { deleteEvaluations } from '../lib/evaluations'
-import { Alert, Field, GradeBadge, StatusBadge, pct } from '../components/ui'
+import { Alert, Field, GradeBadge, StageBadge, pct } from '../components/ui'
 import Spinner from '../components/Spinner'
 
 export default function KpiList() {
@@ -37,7 +42,7 @@ export default function KpiList() {
   const [rows, setRows] = useState([])
   const [weights, setWeights] = useState(new Map()) // evaluation_id -> tổng trọng số (%)
   const [loading, setLoading] = useState(true)
-  const [status, setStatus] = useState('') // '' | pending | approved
+  const [status, setStatus] = useState('') // '' | waiting | done | 1 giai đoạn (STAGE_LABELS)
   const [role, setRole] = useState('') // '' | mine | approve
   const [search, setSearch] = useState('')
   const [dir, setDir] = useState(new Map()) // danh mục nhân viên: Miền / Team / Vị trí
@@ -121,6 +126,7 @@ export default function KpiList() {
       return {
         ev,
         perm,
+        stage: stageOf(ev),
         mien: o?.mien || '',
         team: o?.team || '',
         vi_tri: o?.vi_tri || '',
@@ -138,7 +144,7 @@ export default function KpiList() {
     const q = search.trim().toLowerCase()
     return enriched.filter(
       (r) =>
-        (!status || (status === 'approved') === isApproved(r.ev)) &&
+        (!status || (status in STAGE_LABELS ? r.stage === status : isWaiting(r.stage) === (status === 'waiting'))) &&
         (!role || (role === 'mine' ? r.ev.imported_by === username : r.approverUn === username)) &&
         (!org.mien || r.mien === org.mien) &&
         (!org.team || r.team === org.team) &&
@@ -154,7 +160,7 @@ export default function KpiList() {
   }, [enriched])
 
   const counts = useMemo(() => {
-    const pending = enriched.filter((r) => !isApproved(r.ev))
+    const pending = enriched.filter((r) => isWaiting(r.stage))
     return {
       toApprove: pending.filter((r) => r.approverUn === username).length,
       pending: pending.length,
@@ -165,7 +171,7 @@ export default function KpiList() {
 
   const selRows = filtered.filter((r) => selected.has(r.ev.id))
   const exportTargets = selRows.length ? selRows : filtered
-  const approvable = selRows.filter((r) => r.perm.approve && !isApproved(r.ev))
+  const approvable = selRows.filter((r) => r.perm.approve && isWaiting(r.stage))
 
   function toggle(id) {
     setSelected((prev) => {
@@ -228,19 +234,48 @@ export default function KpiList() {
 
   async function handleApproveSelected() {
     if (!approvable.length) return
-    if (!window.confirm(`Duyệt ${approvable.length} phiếu đã chọn? Sau khi duyệt, người nhập không sửa được nữa.`)) return
+    // Mỗi phiếu duyệt đúng giai đoạn đang chờ. Đăng ký lệch trọng số không duyệt được (database cũng chặn).
+    const lech = (r) => Math.abs(round2(weights.get(r.ev.id)) - 100) > 0.01
+    const choDangKy = approvable.filter((r) => r.stage === 'reg_pending')
+    const dangKy = choDangKy.filter((r) => !lech(r))
+    const boQua = choDangKy.filter(lech)
+    const ketQua = approvable.filter((r) => r.stage === 'result_pending')
+    const skipped = boQua.length ? `Bỏ qua ${boQua.length} phiếu có tổng trọng số khác 100%: ${boQua.map((r) => r.name).join(', ')}.` : ''
+    if (!dangKy.length && !ketQua.length) return setError(skipped)
+    const viec = [
+      dangKy.length && `duyệt đăng ký ${dangKy.length} phiếu (khoá mục tiêu)`,
+      ketQua.length && `duyệt kết quả ${ketQua.length} phiếu (khoá cả phiếu)`,
+    ].filter(Boolean)
+    if (!window.confirm(`Các phiếu đã chọn: ${viec.join(', ')}. ${skipped}\n\nTiếp tục?`)) return
     setBusy('approve')
     setError('')
-    const { error: err } = await supabase
-      .from('evaluations')
-      .update({ status: 'approved', approved_at: new Date().toISOString(), reviewed_at: new Date().toISOString() })
-      .in('id', approvable.map((r) => r.ev.id))
+    const now = new Date().toISOString()
+    const ghi = (list, upd) =>
+      list.length ? supabase.from('evaluations').update(upd).in('id', list.map((r) => r.ev.id)) : { error: null }
+    const { error: err1 } = await ghi(dangKy, { registration_approved_at: now })
+    const { error: err2 } = await ghi(ketQua, { status: 'approved', approved_at: now, reviewed_at: now })
     setBusy('')
-    if (err) setError('Không duyệt được: ' + err.message)
-    else {
-      setMessage(`Đã duyệt ${approvable.length} phiếu.`)
-      load()
-    }
+    const loi = [err1 && `Không duyệt được đăng ký: ${err1.message}`, err2 && `Không duyệt được kết quả: ${err2.message}`]
+    setError(loi.filter(Boolean).join('. '))
+    const xong = [
+      !err1 && dangKy.length && `Đã duyệt đăng ký ${dangKy.length} phiếu.`,
+      !err2 && ketQua.length && `Đã duyệt kết quả ${ketQua.length} phiếu.`,
+      skipped,
+    ]
+    setMessage(xong.filter(Boolean).join(' '))
+    load()
+  }
+
+  // Chế độ duyệt: theo đúng danh sách và thứ tự đang hiện, mở ở người chưa duyệt đăng ký đầu tiên
+  const trinhChieu = (groupTeam ? teamGroups.flatMap((g) => g.list) : filtered).filter((r) => r.perm.approve && !isApproved(r.ev))
+  function moCheDoDuyet() {
+    const ds = trinhChieu.map((r) => ({
+      id: r.ev.id,
+      ten: r.name,
+      phu: [r.vi_tri, r.team, r.mien, !period && formatPeriod(r.ev.period)].filter(Boolean).join(', '),
+      daDuyet: isRegApproved(r.ev),
+    }))
+    navigate('/duyet', { state: { ds, i: Math.max(0, ds.findIndex((x) => !x.daDuyet)) } })
   }
 
   // Admin: xoá hẳn các phiếu đã chọn (kể cả phiếu đã duyệt)
@@ -280,21 +315,36 @@ Mục tiêu và kết quả của các phiếu này bị xoá theo. Không khôi
         <div>
           <h1 className="text-xl font-bold text-slate-800">Phiếu KPI</h1>
           <p className="text-sm text-slate-500">
-            Nhập file → <b>Chờ duyệt</b> (người nhập còn sửa được) → người duyệt điều chỉnh & <b>Duyệt</b> → xuất Excel
-            theo biểu mẫu gốc.
+            Nhập đăng ký → <b>Duyệt đăng ký</b> (khoá mục tiêu) → nhập kết quả → <b>Duyệt kết quả</b> → xuất Excel theo
+            biểu mẫu gốc.
           </p>
         </div>
-        {canUpload && (
-          <Link to="/nhap" className="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700">
-            + Nhập KPI
-          </Link>
-        )}
+        <div className="flex flex-wrap gap-2.5">
+          {canUpload && (
+            <Link to="/nhap" className="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700">
+              + Nhập KPI
+            </Link>
+          )}
+          {enriched.some((r) => r.perm.approve) && (
+            <button
+              onClick={moCheDoDuyet}
+              disabled={!trinhChieu.length}
+              title={trinhChieu.length ? 'Duyệt đăng ký từng người theo danh sách đang lọc' : 'Danh sách đang lọc không có phiếu nào cần duyệt đăng ký'}
+              className="flex items-center gap-2 rounded-md bg-green-700 px-4 py-2 text-sm font-medium text-white hover:bg-green-800 disabled:opacity-50"
+            >
+              <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M1.5 2.5 H16.5 M2.5 2.5 V11.5 H15.5 V2.5 M9 11.5 V14 M5.5 16.5 L9 14 L12.5 16.5" />
+              </svg>
+              Chế độ duyệt
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Tile label="Cần tôi duyệt" value={counts.toApprove} active={role === 'approve' && status === 'pending'} onClick={() => { setRole('approve'); setStatus('pending') }} />
-        <Tile label="Chờ duyệt" value={counts.pending} active={!role && status === 'pending'} onClick={() => { setRole(''); setStatus('pending') }} />
-        <Tile label="Đã duyệt" value={counts.approved} active={!role && status === 'approved'} onClick={() => { setRole(''); setStatus('approved') }} />
+        <Tile label="Cần tôi duyệt" value={counts.toApprove} active={role === 'approve' && status === 'waiting'} onClick={() => { setRole('approve'); setStatus('waiting') }} />
+        <Tile label="Chờ duyệt" value={counts.pending} active={!role && status === 'waiting'} onClick={() => { setRole(''); setStatus('waiting') }} />
+        <Tile label="Đã duyệt" value={counts.approved} active={!role && status === 'done'} onClick={() => { setRole(''); setStatus('done') }} />
         <Tile label="Tôi đã nhập" value={counts.mine} active={role === 'mine' && !status} onClick={() => { setRole('mine'); setStatus('') }} />
       </div>
 
@@ -313,8 +363,13 @@ Mục tiêu và kết quả của các phiếu này bị xoá theo. Không khôi
         <Field label="Trạng thái">
           <select value={status} onChange={(e) => setStatus(e.target.value)} className="input">
             <option value="">Tất cả</option>
-            <option value="pending">Chờ duyệt</option>
-            <option value="approved">Đã duyệt</option>
+            <option value="waiting">Chờ duyệt (tất cả)</option>
+            <option value="done">Đã duyệt (tất cả)</option>
+            {Object.entries(STAGE_LABELS).map(([k, label]) => (
+              <option key={k} value={k}>
+                {label}
+              </option>
+            ))}
           </select>
         </Field>
         <Field label="Phiếu">
@@ -453,7 +508,7 @@ Mục tiêu và kết quả của các phiếu này bị xoá theo. Không khôi
 
   function renderRow(r) {
                 const ev = r.ev
-                const needMe = !isApproved(ev) && r.perm.approve
+                const needMe = isWaiting(r.stage) && r.perm.approve
                 return (
                   <tr key={ev.id} className="hover:bg-slate-50">
                     <td className={`px-3 py-2 ${groupTeam ? 'pl-6' : ''}`}>
@@ -472,7 +527,7 @@ Mục tiêu và kết quả của các phiếu này bị xoá theo. Không khôi
                     <td className="px-3 py-2 text-slate-700">{r.vi_tri || <span className="text-slate-300">—</span>}</td>
                     <td className="px-3 py-2 text-slate-600">{r.approver}</td>
                     <td className="px-3 py-2">
-                      <StatusBadge status={ev.status} />
+                      <StageBadge stage={r.stage} />
                     </td>
                     <td className="px-3 py-2 text-right">
                       <WeightCell value={weights.get(ev.id)} />
@@ -504,7 +559,7 @@ const NO_TEAM = '(Chưa có team)'
 // Tổng hợp 1 nhóm phiếu cho dòng mẹ
 function groupSummary(list, weights) {
   const avg = (xs) => (xs.length ? round2(xs.reduce((a, b) => a + b, 0) / xs.length) : null)
-  const approved = list.filter((r) => isApproved(r.ev)).length
+  const approved = list.filter((r) => !isWaiting(r.stage)).length
   const finals = list.map((r) => r.final).filter((x) => x !== null)
   return {
     n: list.length,

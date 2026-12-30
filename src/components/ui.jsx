@@ -1,4 +1,5 @@
-import { GRADE_COLORS, STATUS_COLORS, STATUS_LABELS } from '../lib/constants'
+import { useEffect, useLayoutEffect, useRef } from 'react'
+import { GRADE_COLORS, STAGE_COLORS, STAGE_LABELS } from '../lib/constants'
 
 export function Field({ label, children, className = '' }) {
   return (
@@ -9,11 +10,10 @@ export function Field({ label, children, className = '' }) {
   )
 }
 
-export function StatusBadge({ status }) {
-  if (!status) return <span className="text-xs text-slate-400">—</span>
+export function StageBadge({ stage }) {
   return (
-    <span className={`inline-block whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium ${STATUS_COLORS[status]}`}>
-      {STATUS_LABELS[status]}
+    <span className={`inline-block whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium ${STAGE_COLORS[stage]}`}>
+      {STAGE_LABELS[stage]}
     </span>
   )
 }
@@ -66,5 +66,40 @@ export function ApproverSelect({ value, onChange, users, managerSet, me, classNa
         ))}
       </optgroup>
     </select>
+  )
+}
+
+// Textarea tự giãn theo nội dung: không bị cắt, không cần cuộn trong ô
+export function AutoTextarea({
+  value,
+  onChange,
+  minRows = 1,
+  className = 'block h-full w-full resize-none overflow-hidden rounded border border-slate-300 px-1.5 py-1 text-xs leading-5',
+  ...rest
+}) {
+  const ref = useRef(null)
+  const fit = () => {
+    const el = ref.current
+    if (!el) return
+    // Đo chiều cao nội dung thật (bỏ kéo giãn), rồi trả lại cho CSS (h-full / flex-1)
+    el.style.minHeight = '0'
+    el.style.height = 'auto'
+    el.style.minHeight = `${el.scrollHeight + 2}px`
+    el.style.height = ''
+  }
+  useLayoutEffect(fit, [value])
+  useEffect(() => {
+    window.addEventListener('resize', fit)
+    return () => window.removeEventListener('resize', fit)
+  }, [])
+  return (
+    <textarea
+      ref={ref}
+      value={value}
+      rows={minRows}
+      onChange={(e) => onChange(e.target.value)}
+      className={className}
+      {...rest}
+    />
   )
 }

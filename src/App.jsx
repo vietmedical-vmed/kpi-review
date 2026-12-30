@@ -5,6 +5,7 @@ import Login from './pages/Login'
 import ImportKpi from './pages/ImportKpi'
 import KpiList from './pages/KpiList'
 import EvaluationDetail from './pages/EvaluationDetail'
+import DuyetDangKy from './pages/DuyetDangKy'
 import TeamInsights from './pages/TeamInsights'
 import Admin from './pages/Admin'
 
@@ -18,6 +19,15 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<Login />} />
+      {/* Chế độ duyệt: toàn màn hình, không có thanh điều hướng. Mở thẳng thì về /phieu */}
+      <Route
+        path="/duyet"
+        element={
+          <ProtectedRoute>
+            <DuyetDangKy />
+          </ProtectedRoute>
+        }
+      />
       <Route
         element={
           <ProtectedRoute>
@@ -55,7 +65,6 @@ export default function App() {
         {/* Đường dẫn cũ */}
         <Route path="/danh-gia/:id" element={<LegacyEvalRedirect />} />
         <Route path="/danh-gia" element={<Navigate to="/phieu" replace />} />
-        <Route path="/duyet" element={<Navigate to="/phieu" replace />} />
         <Route path="/excel" element={<Navigate to="/nhap" replace />} />
         <Route path="*" element={<Navigate to="/phieu" replace />} />
       </Route>

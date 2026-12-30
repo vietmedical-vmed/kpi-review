@@ -35,6 +35,34 @@ export const STATUS_COLORS = {
 
 export const isApproved = (ev) => ev?.status === 'approved'
 
+// Đăng ký đầu tháng đã được duyệt: mục tiêu và trọng số bị khoá, chỉ còn ghi kết quả.
+// Tách khỏi status (duyệt kết quả), xem migration 20261230100000_duyet_dang_ky.sql.
+export const isRegApproved = (ev) => !!ev?.registration_approved_at
+
+// Giai đoạn của phiếu ở danh sách và chi tiết
+export const STAGE_LABELS = {
+  reg_pending: 'Chờ duyệt đăng ký',
+  reg_approved: 'Đã duyệt đăng ký',
+  result_pending: 'Chờ duyệt kết quả',
+  approved: 'Đã duyệt kết quả',
+}
+
+export const STAGE_COLORS = {
+  reg_pending: 'bg-amber-100 text-amber-800',
+  reg_approved: 'bg-green-100 text-green-800',
+  result_pending: 'bg-amber-100 text-amber-800',
+  approved: 'bg-green-700 text-white',
+}
+
+export function stageOf(ev) {
+  if (isApproved(ev)) return 'approved'
+  if (hasResult(ev)) return 'result_pending'
+  return isRegApproved(ev) ? 'reg_approved' : 'reg_pending'
+}
+
+// Giai đoạn đang chờ người duyệt xử lý
+export const isWaiting = (stage) => stage === 'reg_pending' || stage === 'result_pending'
+
 // Người duyệt mặc định khi người nhập không chọn: Quản lý Khối Ngoại khoa
 export const DEFAULT_APPROVER = 'manager_knk'
 
@@ -44,7 +72,8 @@ export const DEFAULT_APPROVER = 'manager_knk'
  *             (QL Khối Ngoại khoa); phiếu gắn TK cũ: QL trực tiếp
  *  - edit   : người duyệt / admin luôn sửa được; người nhập (imported_by) và chủ
  *             phiếu chỉ sửa khi chưa duyệt
- *  - remove : admin, hoặc người nhập / người duyệt khi chưa duyệt
+ *  - remove : admin, hoặc người nhập / người duyệt khi chưa duyệt; đăng ký đã duyệt thì
+ *             người nhập không xoá được
  */
 export function evalPermissions(ev, { username, isAdmin, canUpload, canReviewAll, directManager } = {}) {
   if (!ev) return { approve: false, edit: false, remove: false, isApprover: false, isUploader: false }
@@ -57,7 +86,7 @@ export function evalPermissions(ev, { username, isAdmin, canUpload, canReviewAll
     isUploader,
     approve: isApprover,
     edit: isApprover || (!approved && (isUploader || isOwner)),
-    remove: isAdmin || (!approved && (isUploader || (!ev.username && ev.manager_username === username))),
+    remove: isAdmin || (!approved && ((isUploader && (isApprover || !isRegApproved(ev))) || (!ev.username && ev.manager_username === username))),
   }
 }
 

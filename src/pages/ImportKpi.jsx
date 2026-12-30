@@ -4,6 +4,7 @@
 //      duyệt, số liệu, lỗi. Phiếu KHÔNG gắn tài khoản.
 //   3. Xác nhận -> ghi vào hệ thống ở trạng thái "Chờ duyệt", lưu kèm file gốc để
 //      xuất lại đúng biểu mẫu. Người nhập còn sửa được tới khi N+1/admin duyệt.
+//      Phiếu đã duyệt đăng ký: chỉ ghi kết quả, mục tiêu giữ theo bản đã duyệt.
 // Hoặc "Nhập trực tiếp": tạo phiếu trống (có thể chép mục tiêu kỳ gần nhất) rồi
 // mở trang chi tiết phiếu để điền mục tiêu & kết quả ngay trên giao diện.
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -11,7 +12,17 @@ import { Link, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { docHet } from '../lib/docHet'
 import { useAuth } from '../context/AuthContext'
-import { DEFAULT_APPROVER, formatPeriod, gradeOf, normalizeName, isApproved, evalPermissions } from '../lib/constants'
+import {
+  DEFAULT_APPROVER,
+  evalPermissions,
+  formatPeriod,
+  gradeOf,
+  isApproved,
+  isRegApproved,
+  normalizeName,
+  STAGE_LABELS,
+  stageOf,
+} from '../lib/constants'
 import {
   buildStandardWorkbook,
   downloadBlob,
@@ -22,7 +33,9 @@ import {
 import { defaultPeriod, isPeriodAllowed, loadPeriods } from '../lib/periods'
 import { editDistance, loadPeople, userLabel } from '../lib/people'
 import { loadDirectory } from '../lib/employees'
-import { Alert, ApproverSelect, Field, GradeBadge, StatusBadge, pct } from '../components/ui'
+import { docMucTieu } from '../lib/objectives'
+import { ghepKetQua } from '../lib/dangKy'
+import { Alert, ApproverSelect, Field, GradeBadge, StageBadge, pct } from '../components/ui'
 import Spinner from '../components/Spinner'
 
 const MAX_STORE_BYTES = 8 * 1024 * 1024 // file lớn hơn không lưu bản gốc (xuất theo mẫu chuẩn)
@@ -31,6 +44,13 @@ let seq = 0
 // Người duyệt thực tế của 1 dòng: không chọn thì là người duyệt mặc định
 // Trạng thái sau khi nhập: file có KQ của N+1 -> Đã duyệt, ngược lại Chờ duyệt
 const statusAfterImport = (parsed) => (parsed.hasManagerResults ? 'approved' : 'submitted')
+const stageAfterImport = (parsed, totals, ev) =>
+  stageOf({
+    status: statusAfterImport(parsed),
+    self_total: totals.self,
+    manager_total: totals.manager,
+    registration_approved_at: ev?.registration_approved_at,
+  })
 
 // Người duyệt: chọn tay > người duyệt trong Danh mục nhân viên > mặc định (QL Khối Ngoại khoa)
 const approverOf = (it, dir) =>
@@ -198,8 +218,12 @@ export default function ImportKpi() {
         const data = await findCandidates(
           p,
           [...keys],
-          'id, employee_key, employee_name, manager_username, imported_by, username, period, status'
+          'id, employee_key, employee_name, manager_username, imported_by, username, period, status, self_total, manager_total, registration_approved_at'
         )
+        // Đăng ký đã duyệt: cần mục tiêu đã duyệt để ghép kết quả trong file
+        const daDuyet = data.filter(isRegApproved)
+        const mucTieu = daDuyet.length ? await docMucTieu(daDuyet.map((ev) => ev.id)) : []
+        for (const ev of daDuyet) ev.mucTieu = mucTieu.filter((o) => o.evaluation_id === ev.id)
         for (const ev of data) (next[`${rowKey(ev)}|${p}`] ||= []).push(ev)
       }
       if (!cancelled) setExisting(next)
@@ -213,6 +237,11 @@ export default function ImportKpi() {
   function existingOf(it, map = existing) {
     const key = normalizeName(it.employeeName)
     return pickExisting(map[`${key}|${it.period}`], key, approverOf(it, dir))
+  }
+
+  // Phiếu đã duyệt đăng ký: ghép kết quả trong file vào mục tiêu đã duyệt (null = nhập bình thường)
+  function lockOf(it, ev = existingOf(it)) {
+    return isRegApproved(ev) && !it.parsed.fatal ? ghepKetQua(ev.mucTieu, it.parsed) : null
   }
 
   function updateItem(id, changes) {
@@ -254,8 +283,12 @@ export default function ImportKpi() {
     if (ev) {
       const perm = evalPermissions(ev, { username, isAdmin, canUpload, canReviewAll })
       if (isApproved(ev) && !perm.approve)
-        out.push('Phiếu kỳ này đã được duyệt — người duyệt cần "Bỏ duyệt" trước khi nhập lại.')
+        out.push('Phiếu kỳ này đã duyệt kết quả — người duyệt cần "Bỏ duyệt kết quả" trước khi nhập lại.')
       else if (!perm.edit) out.push(`Phiếu kỳ này do ${ev.imported_by || 'người khác'} nhập — bạn không có quyền ghi đè.`)
+      else {
+        const lock = lockOf(it, ev)
+        if (lock?.loi) out.push(lock.loi)
+      }
     }
     return out
   }
@@ -288,6 +321,9 @@ export default function ImportKpi() {
     const ev = pickExisting(await findCandidates(it.period, [key]), key, approverUn)
     if (ev && isApproved(ev) && !evalPermissions(ev, { username, isAdmin, canUpload, canReviewAll }).approve)
       throw new Error('phiếu đã được duyệt')
+    const lock = isRegApproved(ev) ? ghepKetQua(await docMucTieu([ev.id]), p) : null
+    if (lock?.loi) throw new Error(lock.loi)
+    const totals = lock ? lock.totals : p.totals
     // File đã có KQ của N+1 = N+1 đã chấm/duyệt trước khi làm file tổng hợp -> Đã duyệt
     const status = statusAfterImport(p)
 
@@ -295,7 +331,8 @@ export default function ImportKpi() {
     const now = new Date().toISOString()
     if (ev?.source_file_id) oldFiles.add(ev.source_file_id)
 
-    const muc = p.objectives.map((o) => ({
+    const muc = (lock ? lock.mucTieu : p.objectives).map((o) => ({
+      ...(lock ? { id: o.id } : {}),
       category: o.category,
       name: o.name,
       target: o.target,
@@ -312,12 +349,12 @@ export default function ImportKpi() {
       p_phieu: {
         employee_name: name,
         employee_key: key,
-        manager_username: approverUn,
+        manager_username: lock ? ev.manager_username : approverUn,
         period: it.period,
         status,
-        self_total: p.totals.self,
-        manager_total: p.totals.manager,
-        registration_comment: p.registrationComment || null,
+        self_total: totals.self,
+        manager_total: totals.manager,
+        registration_comment: lock ? ev.registration_comment : p.registrationComment || null,
         manager_comment: p.managerComment || ev?.manager_comment || null,
         source_file: p.sheetName ? `${p.fileName} [${p.sheetName}]` : p.fileName,
         source_file_id: fileId,
@@ -379,8 +416,9 @@ export default function ImportKpi() {
         <div>
           <h1 className="text-xl font-bold text-slate-800">Nhập KPI</h1>
           <p className="text-sm text-slate-500">
-            Từ file Excel hoặc nhập trực tiếp trên giao diện. Phiếu vào trạng thái <b>Chờ duyệt</b>, bạn vẫn sửa được
-            cho tới khi người duyệt duyệt. File đã có <b>KQ của N+1</b> được ghi thẳng là <b>Đã duyệt</b>.
+            Từ file Excel hoặc nhập trực tiếp trên giao diện. Bạn sửa được mục tiêu cho tới khi đăng ký
+            được duyệt; sau đó file nhập lại chỉ ghi <b>kết quả</b>. File đã có <b>KQ của N+1</b> được ghi thẳng là{' '}
+            <b>Đã duyệt kết quả</b>.
           </p>
         </div>
         {mode === 'file' && (
@@ -504,16 +542,16 @@ export default function ImportKpi() {
             <table className="w-full min-w-[1080px] text-sm">
               <thead className="bg-slate-50 text-left text-slate-600">
                 <tr>
-                  <th className="px-3 py-2 font-medium">Nguồn</th>
-                  <th className="px-3 py-2 font-medium">Nhân viên</th>
-                  <th className="px-3 py-2 font-medium">Kỳ</th>
-                  <th className="px-3 py-2 font-medium">Người duyệt</th>
-                  <th className="px-3 py-2 text-right font-medium">Mục tiêu</th>
-                  <th className="px-3 py-2 text-right font-medium">KQ N</th>
-                  <th className="px-3 py-2 text-right font-medium">KQ N+1</th>
-                  <th className="px-3 py-2 font-medium">Cuối cùng</th>
-                  <th className="px-3 py-2 font-medium">Trên hệ thống</th>
-                  <th className="px-3 py-2"></th>
+                  <th className="px-2 py-2 font-medium">Nguồn</th>
+                  <th className="px-2 py-2 font-medium">Nhân viên</th>
+                  <th className="px-2 py-2 font-medium">Kỳ</th>
+                  <th className="px-2 py-2 font-medium">Người duyệt</th>
+                  <th className="px-2 py-2 text-right font-medium">Mục tiêu</th>
+                  <th className="px-2 py-2 text-right font-medium">KQ N</th>
+                  <th className="px-2 py-2 text-right font-medium">KQ N+1</th>
+                  <th className="px-2 py-2 font-medium">Cuối cùng</th>
+                  <th className="px-2 py-2 font-medium">Trên hệ thống</th>
+                  <th className="px-2 py-2"></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -523,6 +561,7 @@ export default function ImportKpi() {
                     it={it}
                     errs={blockers(it)}
                     ev={existingOf(it)}
+                    lock={lockOf(it)}
                     check={nameCheck(it)}
                     open={expanded === it.id}
                     periods={periods}
@@ -625,7 +664,7 @@ function ManualCreate({ periods, periodMap, initialPeriod, people, dir, known, k
     const approverUn = approverOf({ approver, employeeName: nm }, dir)
     setBusy(true)
     try {
-      const cands = await findCandidates(period, [key], 'id, employee_key, employee_name, manager_username, username, status')
+      const cands = await findCandidates(period, [key], 'id, employee_key, employee_name, manager_username, username, status, self_total, manager_total, registration_approved_at')
       const ex = pickExisting(cands, key, approverUn)
       if (ex) {
         setDup(ex)
@@ -742,7 +781,7 @@ function ManualCreate({ periods, periodMap, initialPeriod, people, dir, known, k
       {dup && (
         <div className="mt-3">
           <Alert kind="info">
-            {dup.employee_name} đã có phiếu kỳ {formatPeriod(period)} ({isApproved(dup) ? 'Đã duyệt' : 'Chờ duyệt'}).{' '}
+            {dup.employee_name} đã có phiếu kỳ {formatPeriod(period)} ({STAGE_LABELS[stageOf(dup)]}).{' '}
             <Link to={`/phieu/${dup.id}`} className="font-medium underline">
               Mở phiếu đó →
             </Link>
@@ -760,22 +799,25 @@ function ManualCreate({ periods, periodMap, initialPeriod, people, dir, known, k
   )
 }
 
-function PreviewRows({ it, errs, ev, check, open, periods, people, dir, me, onToggle, onChange, onRemove }) {
+function PreviewRows({ it, errs, ev, lock, check, open, periods, people, dir, me, onToggle, onChange, onRemove }) {
   const p = it.parsed
   const ok = errs.length === 0
   const hasResult = !p.fatal && (p.hasSelfResults || p.hasManagerResults)
-  const grade = hasResult ? gradeOf(p.totals.final) : null
+  // Đăng ký đã duyệt: điểm tính theo trọng số đã duyệt, không theo trọng số trong file
+  const totals = lock?.totals || p.totals
+  const warnings = [...(lock?.canhBao || []), ...(p.warnings || [])]
+  const grade = hasResult ? gradeOf(totals.final) : null
   return (
     <>
       <tr className={ok ? 'align-top' : 'bg-red-50/40 align-top'}>
-        <td className="max-w-[15rem] px-3 py-2">
+        <td className="max-w-[15rem] px-2 py-2">
           <div className="truncate font-medium text-slate-800" title={p.fileName}>
             {ok ? '✓ ' : '⚠ '}
             {p.fileName}
           </div>
           {p.sheetName && <div className="truncate text-xs text-slate-600">Sheet: {p.sheetName}</div>}
         </td>
-        <td className="px-3 py-2">
+        <td className="px-2 py-2">
           <input
             value={it.employeeName}
             list="known-names"
@@ -803,7 +845,7 @@ function PreviewRows({ it, errs, ev, check, open, periods, people, dir, me, onTo
             </div>
           )}
         </td>
-        <td className="px-3 py-2">
+        <td className="px-2 py-2">
           <select value={it.period} onChange={(e) => onChange({ period: e.target.value })} className="input">
             {it.period && !periods.some((x) => x.period === it.period) && (
               <option value={it.period}>{formatPeriod(it.period)}</option>
@@ -815,7 +857,7 @@ function PreviewRows({ it, errs, ev, check, open, periods, people, dir, me, onTo
             ))}
           </select>
         </td>
-        <td className="px-3 py-2">
+        <td className="px-2 py-2">
           <ApproverSelect
             value={it.approver}
             onChange={(v) => onChange({ approver: v })}
@@ -829,17 +871,17 @@ function PreviewRows({ it, errs, ev, check, open, periods, people, dir, me, onTo
             <div className="mt-0.5 text-[11px] text-slate-500">→ {userLabel(people.userMap, approverOf(it, dir))}</div>
           )}
         </td>
-        <td className="px-3 py-2 text-right tabular-nums">{p.fatal ? '—' : p.objectives.length}</td>
-        <td className="px-3 py-2 text-right tabular-nums">{p.fatal || !p.hasSelfResults ? '—' : pct(p.totals.self)}</td>
-        <td className="px-3 py-2 text-right tabular-nums">{p.fatal || !p.hasManagerResults ? '—' : pct(p.totals.manager)}</td>
-        <td className="px-3 py-2">{grade ? <GradeBadge grade={grade} score={p.totals.final} /> : <span className="text-xs text-slate-400">Chưa có KQ</span>}</td>
-        <td className="px-3 py-2">
+        <td className="px-2 py-2 text-right tabular-nums">{p.fatal ? '—' : p.objectives.length}</td>
+        <td className="px-2 py-2 text-right tabular-nums">{p.fatal || !p.hasSelfResults ? '—' : pct(totals.self)}</td>
+        <td className="px-2 py-2 text-right tabular-nums">{p.fatal || !p.hasManagerResults ? '—' : pct(totals.manager)}</td>
+        <td className="px-2 py-2">{grade ? <GradeBadge grade={grade} score={totals.final} /> : <span className="text-xs text-slate-400">Chưa có KQ</span>}</td>
+        <td className="px-2 py-2">
           {ev ? (
             <div>
-              <StatusBadge status={ev.status} />
+              <StageBadge stage={stageOf(ev)} />
               <div className="mt-0.5 text-[11px] text-slate-500">
-                Sẽ cập nhật
-                {ev.manager_username && ev.manager_username !== approverOf(it, dir) ?` · đang ở ${userLabel(people.userMap, ev.manager_username)}` : ''}
+                {lock ? 'Chỉ cập nhật kết quả, giữ mục tiêu đã duyệt' : 'Sẽ cập nhật'}
+                {!lock && ev.manager_username && ev.manager_username !== approverOf(it, dir) ?` · đang ở ${userLabel(people.userMap, ev.manager_username)}` : ''}
               </div>
             </div>
           ) : (
@@ -847,12 +889,14 @@ function PreviewRows({ it, errs, ev, check, open, periods, people, dir, me, onTo
           )}
           {!p.fatal && (
             <div className="mt-1 text-[11px] text-slate-500">
-              → <StatusBadge status={statusAfterImport(p)} />
+              <span className="whitespace-nowrap">
+                → <StageBadge stage={stageAfterImport(p, totals, ev)} />
+              </span>
               {p.hasManagerResults && <div>Có KQ của N+1</div>}
             </div>
           )}
         </td>
-        <td className="whitespace-nowrap px-3 py-2 text-right">
+        <td className="whitespace-nowrap px-2 py-2 text-right">
           {!p.fatal && (
             <button onClick={onToggle} className="mr-2 text-xs text-brand-600 hover:underline">
               {open ? 'Ẩn' : 'Chi tiết'}
@@ -863,20 +907,19 @@ function PreviewRows({ it, errs, ev, check, open, periods, people, dir, me, onTo
           </button>
         </td>
       </tr>
-      {(errs.length > 0 || (open && p.warnings?.length > 0)) && (
+      {(errs.length > 0 || lock?.canhBao.length > 0 || (open && warnings.length > 0)) && (
         <tr className={ok ? '' : 'bg-red-50/40'}>
-          <td colSpan={10} className="px-3 pb-2">
+          <td colSpan={10} className="px-2 pb-2">
             {errs.map((e, i) => (
               <div key={i} className="text-xs text-red-700">
                 • {e}
               </div>
             ))}
-            {open &&
-              p.warnings?.map((w, i) => (
-                <div key={i} className="text-xs text-amber-700">
-                  ⚠ {w}
-                </div>
-              ))}
+            {(open ? warnings : lock?.canhBao || []).map((w, i) => (
+              <div key={i} className="text-xs text-amber-700">
+                ⚠ {w}
+              </div>
+            ))}
           </td>
         </tr>
       )}
@@ -897,7 +940,7 @@ function PreviewRows({ it, errs, ev, check, open, periods, people, dir, me, onTo
                 </tr>
               </thead>
               <tbody className="align-top text-slate-700">
-                {p.objectives.map((o, i) => (
+                {(lock?.mucTieu || p.objectives).map((o, i) => (
                   <tr key={i} className="border-t border-slate-200">
                     <td className="py-1 pr-2">{i + 1}</td>
                     <td className="py-1 pr-2">{o.name}</td>

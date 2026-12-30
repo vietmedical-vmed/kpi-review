@@ -1,7 +1,8 @@
 // CHI TIẾT PHIẾU — xem, điều chỉnh, duyệt, xuất Excel.
-//  • Người nhập: sửa mọi thông tin khi phiếu còn "Chờ duyệt".
-//  • Người duyệt (N+1) / admin: điều chỉnh rồi "Duyệt"; "Bỏ duyệt" để mở lại.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+//  • Người nhập: sửa mọi thông tin khi chưa duyệt đăng ký; duyệt đăng ký rồi thì chỉ điền kết quả.
+//  • Người duyệt (N+1) / admin: điều chỉnh rồi "Duyệt đăng ký" (khoá mục tiêu), cuối tháng
+//    "Duyệt kết quả" (khoá cả phiếu); bỏ duyệt để mở lại.
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../context/AuthContext'
@@ -9,33 +10,17 @@ import {
   displayName,
   evalPermissions,
   formatPeriod,
-  gradeOf,
   isApproved,
+  isRegApproved,
   normalizeName,
   PASS_THRESHOLD,
-  round2,
+  stageOf,
 } from '../lib/constants'
 import { loadPeople, userLabel } from '../lib/people'
 import { exportEvaluations } from '../lib/exportKpi'
-import { Alert, ApproverSelect, GradeBadge, StatusBadge } from '../components/ui'
+import { boDuyetDangKy, coeff, emptyRow, loiLuu, loiPhieu, luuPhieu, tongPhieu } from '../lib/phieu'
+import { Alert, ApproverSelect, AutoTextarea, GradeBadge, StageBadge } from '../components/ui'
 import Spinner from '../components/Spinner'
-
-let tempId = 0
-const emptyRow = () => ({
-  id: `tmp-${tempId++}`,
-  _new: true,
-  category: 'Khác',
-  name: '',
-  target: '',
-  measure_method: '',
-  weight: '',
-  reference_doc: '',
-  self_result: '',
-  manager_result: '',
-})
-
-const num = (v) => (v === '' || v === null || v === undefined ? null : Number(v))
-const coeff = (w, r) => round2(((Number(w) || 0) * (Number(r) || 0)) / 100)
 
 export default function EvaluationDetail() {
   const { id } = useParams()
@@ -95,18 +80,14 @@ export default function EvaluationDetail() {
 
   const perm = evalPermissions(ev, { username, isAdmin, canUpload, canReviewAll, directManager })
   const approved = isApproved(ev)
-  const canEdit = perm.edit && !approved // phiếu đã duyệt phải "Bỏ duyệt" mới sửa
-  const canChangeApprover = canEdit && !ev?.username && (isAdmin || canReviewAll || perm.isUploader)
+  const canEdit = perm.edit && !approved // phiếu đã duyệt phải "Bỏ duyệt kết quả" mới sửa
+  const regApproved = isRegApproved(ev)
+  const canEditGoals = canEdit && !regApproved // đăng ký đã duyệt: mục tiêu khoá với mọi người
+  const canEditInfo = canEdit && (!regApproved || perm.approve)
+  const canChangeApprover = canEditInfo && !ev?.username && (isAdmin || canReviewAll || perm.isUploader)
 
-  const totals = useMemo(() => {
-    const weight = round2(rows.reduce((s, r) => s + (Number(r.weight) || 0), 0))
-    const self = round2(rows.reduce((s, r) => s + coeff(r.weight, r.self_result), 0))
-    const manager = round2(rows.reduce((s, r) => s + coeff(r.weight, r.manager_result), 0))
-    const final = manager === 0 ? self : manager
-    const hasAny = self > 0 || manager > 0
-    return { weight, self, manager, final, grade: hasAny ? gradeOf(final) : null }
-  }, [rows])
-  const weightOk = Math.abs(totals.weight - 100) <= 0.01
+  const totals = useMemo(() => tongPhieu(rows), [rows])
+  const { weightOk } = totals
 
   function setField(k, v) {
     setForm((f) => ({ ...f, [k]: v }))
@@ -122,54 +103,20 @@ export default function EvaluationDetail() {
     setDirty(true)
   }
 
-  function validate() {
-    if (!ev.username && !form.employee_name.trim()) return 'Chưa có tên nhân viên.'
-    if (!rows.length) return 'Phiếu chưa có mục tiêu nào.'
-    if (rows.some((r) => !String(r.name || '').trim())) return 'Có dòng chưa nhập Tên mục tiêu.'
-    for (const r of rows)
-      for (const [k, label] of [['weight', 'Trọng số'], ['self_result', 'KQ của N'], ['manager_result', 'KQ của N+1']]) {
-        const v = num(r[k])
-        if (v !== null && (Number.isNaN(v) || v < 0 || v > 100)) return `${label} phải trong 0–100%.`
-      }
-    if (!weightOk) return `Tổng trọng số phải bằng 100% (đang ${totals.weight}%).`
-    return null
-  }
+  const validate = () => loiPhieu(ev, form.employee_name, rows)
 
-  async function persist(extra = {}) {
-    const mucTieu = rows.map((r) => ({
-      id: r._new ? null : r.id,
-      category: r.category || 'Khác',
-      name: r.name,
-      target: r.target,
-      measure_method: r.measure_method,
-      weight: num(r.weight) ?? 0,
-      reference_doc: r.reference_doc,
-      self_result: num(r.self_result) ?? 0,
-      manager_result: num(r.manager_result),
-    }))
+  function persist(extra = {}) {
     const upd = {
-      self_total: totals.self,
-      manager_total: totals.manager,
       registration_comment: form.registration_comment || null,
       manager_comment: form.manager_comment || null,
       ...extra,
     }
-    if (!ev.username) {
-      const name = form.employee_name.trim()
-      upd.employee_name = name
-      upd.employee_key = normalizeName(name)
+    if (canEditInfo && !ev.username) {
+      upd.employee_name = form.employee_name.trim()
+      upd.employee_key = normalizeName(form.employee_name)
       if (canChangeApprover && form.manager_username) upd.manager_username = form.manager_username
     }
-    // Mục tiêu và phiếu ghi trong 1 giao dịch: lỗi giữa chừng thì phiếu còn nguyên.
-    // Phiếu đã đổi từ lúc mở (updated_at khác) thì database từ chối.
-    const { error: e } = await supabase.rpc('luu_phieu', {
-      p_id: id,
-      p_mo_luc: ev.updated_at,
-      p_phieu: upd,
-      p_muc_tieu: mucTieu,
-      p_xoa: removed,
-    })
-    if (e) throw e
+    return luuPhieu(ev, rows, removed, upd)
   }
 
   async function run(kind, fn, okMsg) {
@@ -181,12 +128,7 @@ export default function EvaluationDetail() {
       setMessage(okMsg)
       await load()
     } catch (e) {
-      const msg = e.message || String(e)
-      setError(
-        /duplicate|uq_eval/i.test(msg)
-          ? 'Đã có phiếu khác cùng tên nhân viên, kỳ và người duyệt.'
-          : 'Không lưu được: ' + msg
-      )
+      setError(loiLuu(e))
     } finally {
       setBusy('')
     }
@@ -201,9 +143,21 @@ export default function EvaluationDetail() {
   function handleApprove() {
     const why = validate()
     if (why) return setError(why)
-    if (!window.confirm('Duyệt phiếu này? Sau khi duyệt, người nhập không sửa được nữa.')) return
+    if (!window.confirm('Duyệt kết quả phiếu này? Sau khi duyệt, người nhập không sửa được nữa.')) return
     const now = new Date().toISOString()
-    run('approve', () => persist({ status: 'approved', approved_at: now, reviewed_at: now }), 'Đã duyệt phiếu.')
+    run('approve', () => persist({ status: 'approved', approved_at: now, reviewed_at: now }), 'Đã duyệt kết quả.')
+  }
+
+  function handleApproveReg() {
+    const why = validate()
+    if (why) return setError(why)
+    if (!window.confirm('Duyệt đăng ký này? Sau khi duyệt, mục tiêu và trọng số bị khoá, người nhập chỉ điền kết quả.')) return
+    run('approveReg', () => persist({ registration_approved_at: new Date().toISOString() }), 'Đã duyệt đăng ký.')
+  }
+
+  function handleUnapproveReg() {
+    if (dirty && !window.confirm('Có thay đổi chưa lưu sẽ bị bỏ. Tiếp tục?')) return
+    run('unapproveReg', () => boDuyetDangKy(id), 'Đã bỏ duyệt đăng ký — mục tiêu sửa lại được.')
   }
 
   function handleUnapprove() {
@@ -213,7 +167,7 @@ export default function EvaluationDetail() {
         const { error: e } = await supabase.from('evaluations').update({ status: 'submitted', approved_at: null }).eq('id', id)
         if (e) throw e
       },
-      'Đã bỏ duyệt — phiếu trở lại Chờ duyệt.'
+      'Đã bỏ duyệt kết quả.'
     )
   }
 
@@ -270,9 +224,15 @@ export default function EvaluationDetail() {
           </p>
         </div>
         <div className="text-right">
-          <StatusBadge status={ev.status} />
+          <StageBadge stage={stageOf(ev)} />
           {approved && ev.approved_at && (
-            <div className="mt-1 text-xs text-slate-500">Duyệt lúc {new Date(ev.approved_at).toLocaleString('vi-VN')}</div>
+            <div className="mt-1 text-xs text-slate-500">Duyệt kết quả lúc {new Date(ev.approved_at).toLocaleString('vi-VN')}</div>
+          )}
+          {regApproved && (
+            <div className="mt-1 text-xs text-slate-500">
+              Duyệt đăng ký lúc {new Date(ev.registration_approved_at).toLocaleString('vi-VN')} bởi{' '}
+              {userLabel(people.userMap, ev.registration_approved_by)}
+            </div>
           )}
         </div>
       </div>
@@ -281,11 +241,17 @@ export default function EvaluationDetail() {
       <Alert>{error}</Alert>
       {approved && (
         <Alert kind="info">
-          Phiếu đã duyệt nên bị khoá.{perm.approve ? ' Bấm "Bỏ duyệt" nếu cần điều chỉnh lại.' : ''}
+          Phiếu đã duyệt kết quả nên bị khoá.{perm.approve ? ' Bấm "Bỏ duyệt kết quả" nếu cần điều chỉnh lại.' : ''}
+        </Alert>
+      )}
+      {!approved && regApproved && (
+        <Alert kind="info">
+          Đăng ký đã duyệt: mục tiêu và trọng số bị khoá, chỉ điền kết quả.
+          {perm.approve ? ' Bấm "Bỏ duyệt đăng ký" nếu cần đổi mục tiêu.' : ''}
         </Alert>
       )}
 
-      {canEdit && !ev.username && (
+      {canEditInfo && !ev.username && (
         <div className="mb-4 flex flex-wrap gap-4 rounded-xl border border-slate-200 bg-white p-4">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-600">Họ tên nhân viên</label>
@@ -321,7 +287,7 @@ export default function EvaluationDetail() {
               <th className="px-2 py-2 text-right font-medium">Hệ số N</th>
               <th className="px-2 py-2 text-right font-medium text-blue-700">KQ của N+1 %</th>
               <th className="px-2 py-2 text-right font-medium text-blue-700">Hệ số N+1</th>
-              {canEdit && <th className="px-2 py-2"></th>}
+              {canEditGoals && <th className="px-2 py-2"></th>}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -329,16 +295,16 @@ export default function EvaluationDetail() {
               <tr key={r.id} className="align-top">
                 <td className="px-2 py-2 text-slate-500">{i + 1}</td>
                 <td className="h-px px-2 py-2">
-                  <Cell value={r.name} edit={canEdit} onChange={(v) => updateRow(r.id, 'name', v)} />
+                  <Cell value={r.name} edit={canEditGoals} onChange={(v) => updateRow(r.id, 'name', v)} />
                 </td>
                 <td className="h-px px-2 py-2">
-                  <Cell value={r.target} edit={canEdit} onChange={(v) => updateRow(r.id, 'target', v)} />
+                  <Cell value={r.target} edit={canEditGoals} onChange={(v) => updateRow(r.id, 'target', v)} />
                 </td>
                 <td className="h-px px-2 py-2">
-                  <Cell value={r.measure_method} edit={canEdit} onChange={(v) => updateRow(r.id, 'measure_method', v)} />
+                  <Cell value={r.measure_method} edit={canEditGoals} onChange={(v) => updateRow(r.id, 'measure_method', v)} />
                 </td>
                 <td className="px-2 py-2 text-right">
-                  <NumCell value={r.weight} edit={canEdit} onChange={(v) => updateRow(r.id, 'weight', v)} />
+                  <NumCell value={r.weight} edit={canEditGoals} onChange={(v) => updateRow(r.id, 'weight', v)} />
                 </td>
                 <td className="h-px px-2 py-2">
                   <Cell value={r.reference_doc} edit={canEdit} onChange={(v) => updateRow(r.id, 'reference_doc', v)} />
@@ -351,7 +317,7 @@ export default function EvaluationDetail() {
                   <NumCell value={r.manager_result} edit={canEdit} onChange={(v) => updateRow(r.id, 'manager_result', v)} blue />
                 </td>
                 <td className="px-2 py-2 text-right font-semibold tabular-nums text-blue-700">{coeff(r.weight, r.manager_result)}</td>
-                {canEdit && (
+                {canEditGoals && (
                   <td className="px-2 py-2">
                     <button onClick={() => removeRow(r.id)} className="text-slate-400 hover:text-red-600" title="Xoá dòng">
                       ✕
@@ -371,12 +337,12 @@ export default function EvaluationDetail() {
               <td className="px-2 py-2 text-right tabular-nums">{totals.self}%</td>
               <td></td>
               <td className="px-2 py-2 text-right tabular-nums text-blue-700">{totals.manager}%</td>
-              {canEdit && <td></td>}
+              {canEditGoals && <td></td>}
             </tr>
           </tfoot>
         </table>
       </div>
-      {canEdit && (
+      {canEditGoals && (
         <button
           onClick={() => {
             setRows((prev) => [...prev, emptyRow()])
@@ -401,7 +367,7 @@ export default function EvaluationDetail() {
       </div>
 
       <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
-        <Comment label="Ý kiến của N+1 khi đăng ký" value={form.registration_comment} edit={canEdit} onChange={(v) => setField('registration_comment', v)} />
+        <Comment label="Ý kiến của N+1 khi đăng ký" value={form.registration_comment} edit={canEditGoals} onChange={(v) => setField('registration_comment', v)} />
         <Comment label="Đánh giá của N+1" value={form.manager_comment} edit={canEdit} onChange={(v) => setField('manager_comment', v)} />
       </div>
 
@@ -415,13 +381,31 @@ export default function EvaluationDetail() {
             {busy === 'save' ? 'Đang lưu...' : 'Lưu thay đổi'}
           </button>
         )}
-        {perm.approve && !approved && (
+        {perm.approve && canEditGoals && (
+          <button
+            onClick={handleApproveReg}
+            disabled={!!busy}
+            className="rounded-md bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-60"
+          >
+            {busy === 'approveReg' ? 'Đang duyệt...' : dirty ? '✓ Lưu & duyệt đăng ký' : '✓ Duyệt đăng ký'}
+          </button>
+        )}
+        {perm.approve && !approved && (totals.self > 0 || totals.manager > 0) && (
           <button
             onClick={handleApprove}
             disabled={!!busy}
             className="rounded-md bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-60"
           >
-            {busy === 'approve' ? 'Đang duyệt...' : dirty ? '✓ Lưu & duyệt' : '✓ Duyệt'}
+            {busy === 'approve' ? 'Đang duyệt...' : dirty ? '✓ Lưu & duyệt kết quả' : '✓ Duyệt kết quả'}
+          </button>
+        )}
+        {perm.approve && regApproved && !approved && (
+          <button
+            onClick={handleUnapproveReg}
+            disabled={!!busy}
+            className="rounded-md border border-amber-300 bg-white px-4 py-2 text-sm font-medium text-amber-700 hover:bg-amber-50 disabled:opacity-60"
+          >
+            {busy === 'unapproveReg' ? 'Đang xử lý...' : 'Bỏ duyệt đăng ký'}
           </button>
         )}
         {perm.approve && approved && (
@@ -430,7 +414,7 @@ export default function EvaluationDetail() {
             disabled={!!busy}
             className="rounded-md border border-amber-300 bg-white px-4 py-2 text-sm font-medium text-amber-700 hover:bg-amber-50 disabled:opacity-60"
           >
-            {busy === 'unapprove' ? 'Đang xử lý...' : 'Bỏ duyệt'}
+            {busy === 'unapprove' ? 'Đang xử lý...' : 'Bỏ duyệt kết quả'}
           </button>
         )}
         <button
@@ -488,38 +472,6 @@ function Comment({ label, value, edit, onChange }) {
 function Cell({ value, edit, onChange }) {
   if (!edit) return <div className="whitespace-pre-wrap break-words text-slate-700">{value || '—'}</div>
   return <AutoTextarea value={value || ''} onChange={onChange} />
-}
-
-function AutoTextarea({
-  value,
-  onChange,
-  minRows = 1,
-  className = 'block h-full w-full resize-none overflow-hidden rounded border border-slate-300 px-1.5 py-1 text-xs leading-5',
-}) {
-  const ref = useRef(null)
-  const fit = () => {
-    const el = ref.current
-    if (!el) return
-    // Đo chiều cao nội dung thật (bỏ kéo giãn), rồi trả lại cho CSS (h-full / flex-1)
-    el.style.minHeight = '0'
-    el.style.height = 'auto'
-    el.style.minHeight = `${el.scrollHeight + 2}px`
-    el.style.height = ''
-  }
-  useLayoutEffect(fit, [value])
-  useEffect(() => {
-    window.addEventListener('resize', fit)
-    return () => window.removeEventListener('resize', fit)
-  }, [])
-  return (
-    <textarea
-      ref={ref}
-      value={value}
-      rows={minRows}
-      onChange={(e) => onChange(e.target.value)}
-      className={className}
-    />
-  )
 }
 
 function NumCell({ value, edit, onChange, blue }) {

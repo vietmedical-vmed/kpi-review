@@ -14,11 +14,15 @@ Web app đánh giá KPI cho team 20–30 người. Nhân viên **tự chấm** �
 ```
 1. Nhập KPI   (người được cấp quyền nhập / admin)
    upload file Excel cho 1 hoặc nhiều người → xem trước (tên lấy từ file hoặc nhập tay,
-   kỳ, người duyệt, số liệu, lỗi) → Xác nhận nhập → phiếu "Chờ duyệt"
-   Người nhập còn sửa được tới khi phiếu được duyệt.
-2. Phiếu & duyệt   (người duyệt N+1 / admin)
-   xem, điều chỉnh thông tin → Duyệt (khoá phiếu) · Bỏ duyệt để mở lại
-3. Xuất Excel
+   kỳ, người duyệt, số liệu, lỗi) → Xác nhận nhập → phiếu "Chờ duyệt đăng ký"
+   Người nhập còn sửa được mục tiêu tới khi đăng ký được duyệt.
+2. Duyệt đăng ký   (người duyệt N+1 / admin)
+   Phiếu KPI → Chế độ duyệt: màn trình chiếu từng người, xem / sửa / duyệt mục tiêu và trọng số.
+   Duyệt xong thì mục tiêu khoá với mọi người; Bỏ duyệt để mở lại.
+3. Nhập & duyệt kết quả   (cuối tháng)
+   người nhập điền kết quả (trên phiếu hoặc nhập lại file: chỉ lấy kết quả, giữ mục tiêu đã duyệt)
+   → người duyệt Duyệt kết quả (khoá phiếu) · Bỏ duyệt kết quả để mở lại
+4. Xuất Excel
    ghi số liệu mới nhất vào CHÍNH file đã upload (giữ định dạng, công thức, sheet phụ);
    phiếu không có file gốc xuất theo mẫu chuẩn "Đăng kí & đánh giá KPI tháng"
 ```
@@ -26,6 +30,9 @@ Web app đánh giá KPI cho team 20–30 người. Nhân viên **tự chấm** �
 Phiếu **không gắn tài khoản** nhân viên: nhận diện bằng họ tên (chuẩn hoá) + kỳ + người duyệt.
 Quyền nhập cấp ở **Quản trị → Nhân sự & phân quyền → Quyền nhập** (`kpi_profiles.can_upload`).
 Migration: `supabase/migrations/20261127000000_upload_review_flow.sql` (chạy trước khi deploy frontend).
+
+Duyệt đăng ký (`registration_approved_at`) tách khỏi duyệt kết quả (`status = 'approved'`). Khoá mục tiêu nằm ở
+trigger trong database. Migration: `supabase/migrations/20261230100000_duyet_dang_ky.sql` (chạy trước khi deploy frontend).
 
 **Đăng nhập dùng chung tài khoản DA:**
 
@@ -145,7 +152,9 @@ Trang **1. Nhập KPI** nhận 2 dạng file (chọn được nhiều file, kéo
 Tên nhân viên: file cả đội lấy tên sheet; file 1 người lấy ô NHÂN VIÊN > tên file; sửa tay được, có gợi ý tên đã có
 trong hệ thống khi gõ gần giống. Kiểm tra trước khi nhập: tổng trọng số = 100%, số trong 0–100%,
 trùng người/kỳ, kỳ bị khoá, phiếu đã duyệt (chỉ người duyệt / admin ghi đè). Phiếu có KQ của N+1 trong file
-được ghi thẳng **Đã duyệt** (migration `20261130010000_import_approved.sql`), còn lại Chờ duyệt. File gốc được lưu (`kpi_files`, ≤ 8 MB)
+được ghi thẳng **Đã duyệt kết quả** (migration `20261130010000_import_approved.sql`), còn lại chờ duyệt.
+Phiếu đã duyệt đăng ký: file nhập lại chỉ ghi kết quả vào mục tiêu đã duyệt; mục tiêu trong file không ghép được thì
+báo lỗi, khác nội dung hoặc trọng số thì cảnh báo và giữ bản đã duyệt. File gốc được lưu (`kpi_files`, ≤ 8 MB)
 để xuất lại đúng biểu mẫu.
 
 ---
